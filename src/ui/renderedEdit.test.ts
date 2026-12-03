@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyRenderedInput, caretLocal, inBlock, renderedInput } from "./renderedEdit";
+import { textRuns } from "./preview";
+import { applyRenderedInput, caretLocal, caretSlot, inBlock, renderedInput, snapOffset } from "./renderedEdit";
 
 describe("rendered edit", () => {
   it("inserts at the caret and leaves every other byte", () => {
@@ -123,5 +124,57 @@ describe("rendered edit", () => {
       { src: 2, text: "cd" },
     ], 3)).toEqual({ src: 2, local: 1 });
     expect(caretLocal([], 0)).toBeNull();
+  });
+
+  it("gives the caret an empty line to land on after Enter at the end of a paragraph", () => {
+    const entered = applyRenderedInput("Hello world", 11, 11, { kind: "insert", text: "\n\n" });
+    expect(caretSlot(entered.body, textRuns(entered.body), entered.caret)).toEqual({ after: 0 });
+  });
+
+  it("keeps the empty line after Enter is pressed twice", () => {
+    const body = "Hello\n\n\n\n";
+    expect(caretSlot(body, textRuns(body), body.length)).toEqual({ after: 0 });
+  });
+
+  it("puts the empty line after the paragraph it follows when more text comes later", () => {
+    const body = "One\n\n\n\nTwo";
+    expect(caretSlot(body, textRuns(body), 5)).toEqual({ after: 0 });
+    expect(caretSlot(body, textRuns(body), 7)).toBeNull();
+  });
+
+  it("needs no empty line when Enter lands on visible text", () => {
+    const entered = applyRenderedInput("Hello world", 5, 5, { kind: "insert", text: "\n\n" });
+    const runs = textRuns(entered.body);
+    expect(caretSlot(entered.body, runs, entered.caret)).toBeNull();
+    expect(caretLocal(runs, entered.caret)).toEqual({ src: 8, local: 0 });
+  });
+
+  it("needs no empty line after a single newline, a soft break or a trailing space", () => {
+    for (const body of ["Hello\n", "Hello ", "Hello\n  "]) {
+      expect(caretSlot(body, textRuns(body), body.length)).toBeNull();
+    }
+  });
+
+  it("follows a heading, a list and a code block with an empty line", () => {
+    const heading = "# Title\n\n";
+    expect(caretSlot(heading, textRuns(heading), heading.length)).toEqual({ after: 2 });
+    const list = "- item\n\n";
+    expect(caretSlot(list, textRuns(list), list.length)).toEqual({ after: 2 });
+    const code = "```\ncode\n```\n\n";
+    expect(caretSlot(code, textRuns(code), code.length)).toEqual({ after: 4 });
+  });
+
+  it("has no empty line on a visible run edge or in an empty body, and a blank body has one", () => {
+    const body = "Hello\n\n";
+    expect(caretSlot(body, textRuns(body), 5)).toBeNull();
+    expect(caretSlot("", [], 0)).toBeNull();
+    expect(caretSlot("\n\n", [], 2)).toEqual({ after: null });
+  });
+
+  it("names the source offset a caret in a gap is drawn at", () => {
+    const body = "**bold**  ";
+    expect(snapOffset(textRuns(body), 10)).toBe(6);
+    expect(snapOffset(textRuns(body), 4)).toBe(4);
+    expect(snapOffset([], 3)).toBeNull();
   });
 });

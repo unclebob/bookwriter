@@ -180,3 +180,43 @@ function droppedDist(best: { src: number; local: number; dist: number } | null):
   if (!best) return null;
   return { src: best.src, local: best.local };
 }
+
+/** An empty line to show for a caret that sits on a blank line between blocks. */
+export type CaretSlot = { after: number | null };
+
+/**
+ * The empty line a caret needs when its offset is on a blank line that follows a blank line.
+ * Markdown draws nothing there, so the rendered screen has no text to hold the caret.
+ * `after` is the `src` of the last visible run before the offset, or null when there is none.
+ */
+export function caretSlot(body: string, runs: VisibleRun[], offset: number): CaretSlot | null {
+  if (touchesRun(runs, offset) || !onBlankAfterBlank(body, offset)) return null;
+  return { after: lastRunBefore(runs, offset) };
+}
+
+function touchesRun(runs: VisibleRun[], offset: number): boolean {
+  return runs.some((run) => placeInRun(run.src, run.src + run.text.length, offset).dist === 0);
+}
+
+function onBlankAfterBlank(body: string, offset: number): boolean {
+  const lines = body.split("\n");
+  const index = body.slice(0, offset).split("\n").length - 1;
+  return index > 0 && isBlank(lines[index]) && isBlank(lines[index - 1]);
+}
+
+function isBlank(line: string): boolean {
+  return /^\s*$/.test(line);
+}
+
+function lastRunBefore(runs: VisibleRun[], offset: number): number | null {
+  const before = runs.filter((run) => run.src < offset);
+  if (before.length === 0) return null;
+  return before[before.length - 1].src;
+}
+
+/** The source offset where the caret is drawn for `offset`, or null when nothing is drawn. */
+export function snapOffset(runs: VisibleRun[], offset: number): number | null {
+  const placed = caretLocal(runs, offset);
+  if (!placed) return null;
+  return placed.src + placed.local;
+}
