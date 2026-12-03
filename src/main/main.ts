@@ -41,8 +41,11 @@ import { renderBook, renderGroup, renderSection, textRuns } from "../ui/preview"
 import {
   applyRenderedInput,
   caretLocal,
+  caretSlot,
   inBlock,
   renderedInput,
+  snapOffset,
+  type CaretSlot,
   type RenderedInput,
   type SourceChange,
   type TextEdit,
@@ -4126,9 +4129,56 @@ function writeReadingNode(node: TreeNode): void {
 type SourceCaret = { anchor: number; head: number; node: Node };
 
 function placeRenderedCaret(root: HTMLElement, offset: number): void {
-  const spot = caretSpot(root, offset);
+  clearSlots(root);
+  const spot = slotSpot(root, offset) ?? caretSpot(root, offset);
   if (!spot) return;
   selectSpot(root, spot);
+}
+
+type Spot = { node: Node; offset: number };
+
+function clearSlots(root: HTMLElement): void {
+  root.querySelectorAll(".caret-slot").forEach((slot) => slot.remove());
+}
+
+/** Markdown draws nothing on a blank line, so give a caret that sits there an empty line to stand on. */
+function slotSpot(root: HTMLElement, offset: number): Spot | null {
+  const body = editor.state.doc.toString();
+  const slot = caretSlot(body, textRuns(body), offset);
+  if (!slot) return null;
+  return openSlot(slotSection(root), slot, offset);
+}
+
+function slotSection(root: HTMLElement): HTMLElement | null {
+  const id = root === readingEl ? renderedOwner : selectedId;
+  const sections = [...root.querySelectorAll<HTMLElement>("section[data-id]")];
+  return sections.find((section) => section.dataset.id === id) ?? null;
+}
+
+function openSlot(section: HTMLElement | null, slot: CaretSlot, offset: number): Spot | null {
+  if (!section) return null;
+  const line = slotLine(section, offset);
+  slotAnchor(section, slot.after).after(line);
+  return { node: line, offset: 0 };
+}
+
+function slotLine(section: HTMLElement, offset: number): HTMLElement {
+  const line = section.ownerDocument.createElement("p");
+  line.className = "caret-slot";
+  line.dataset.src = String(offset);
+  line.append(section.ownerDocument.createElement("br"));
+  return line;
+}
+
+function slotAnchor(section: HTMLElement, after: number | null): Element {
+  if (after == null) return section.querySelector(":scope > :is(h1, h2, h3, h4, h5, h6)") ?? section;
+  return blockOf(section, section.querySelector(`[data-src="${after}"]`)) ?? section;
+}
+
+function blockOf(section: HTMLElement, run: Element | null): Element | null {
+  let block = run;
+  while (block && block.parentElement !== section) block = block.parentElement;
+  return block;
 }
 
 function caretSpot(root: HTMLElement, offset: number): { node: Text; offset: number } | null {
@@ -4179,7 +4229,7 @@ function pointOrNext(
   return stepText(walker, local, next);
 }
 
-function selectSpot(root: HTMLElement, spot: { node: Text; offset: number }): void {
+function selectSpot(root: HTMLElement, spot: Spot): void {
   const range = root.ownerDocument.createRange();
   range.setStart(spot.node, spot.offset);
   range.collapse(true);
@@ -4188,14 +4238,14 @@ function selectSpot(root: HTMLElement, spot: { node: Text; offset: number }): vo
   applySpot(root, selection, range, spot.node);
 }
 
-function applySpot(root: HTMLElement, selection: globalThis.Selection, range: Range, node: Text): void {
+function applySpot(root: HTMLElement, selection: globalThis.Selection, range: Range, node: Node): void {
   selection.removeAllRanges();
   selection.addRange(range);
   root.focus();
-  reveal(node.parentElement);
+  reveal(elementNode(node));
 }
 
-function reveal(element: HTMLElement | null): void {
+function reveal(element: Element | null): void {
   if (!element) return;
   element.scrollIntoView({ block: "nearest" });
 }
@@ -4203,7 +4253,27 @@ function reveal(element: HTMLElement | null): void {
 function readCaret(root: HTMLElement): SourceCaret | null {
   const selection = root.ownerDocument.getSelection();
   if (!selection) return null;
-  return caretFrom(root, selection);
+  return editorCaret(caretFrom(root, selection));
+}
+
+/**
+ * The rendered caret cannot show trailing whitespace, so it reads back at the last visible character.
+ * When the buffer's caret is drawn exactly there, the buffer's caret is the truer one.
+ */
+function editorCaret(caret: SourceCaret | null): SourceCaret | null {
+  if (!caret || !drawnAtEditor(caret)) return caret;
+  const head = editor.state.selection.main.head;
+  return { ...caret, anchor: head, head };
+}
+
+function drawnAtEditor(caret: SourceCaret): boolean {
+  const main = editor.state.selection.main;
+  if (!main.empty || caret.anchor !== caret.head || main.head === caret.head) return false;
+  return ownsBuffer(nodeOf(caret.node)) && snapOffset(textRuns(editor.state.doc.toString()), main.head) === caret.head;
+}
+
+function ownsBuffer(node: TreeNode | null): boolean {
+  return node != null && (editorOwns(node) || renderedOwner === node.header.id);
 }
 
 function caretFrom(root: HTMLElement, selection: globalThis.Selection): SourceCaret | null {
@@ -4265,6 +4335,7 @@ function srcPlus(host: HTMLElement, node: Node | null, offset: number): number |
 
 function localOffset(host: HTMLElement, node: Node | null, offset: number): number | null {
   if (!node) return null;
+  if (host.classList.contains("caret-slot")) return 0;
   return countedOffset(host, node, offset);
 }
 
