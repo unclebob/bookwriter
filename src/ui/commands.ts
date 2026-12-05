@@ -199,6 +199,18 @@ function insertPicture(text: string, anchor: number, head: number, relative: str
   return { text: next, anchor: cursor, head: cursor };
 }
 
+export type SourceRange = { anchor: number; head: number };
+
+/**
+ * The source range a markup command should use.
+ * When the rendered pane has a caret, that range is the one the user can see.
+ * Otherwise the editor's range is used.
+ */
+export function commandRange(editor: SourceRange, rendered: SourceRange | null): SourceRange {
+  if (rendered) return rendered;
+  return editor;
+}
+
 export function applyCommand(
   id: CommandId,
   text: string,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
-import { COMMANDS, applyCommand, changedSpan, latestLanguage } from "./commands";
+import { COMMANDS, applyCommand, changedSpan, commandRange, latestLanguage } from "./commands";
 
 describe("markup commands", () => {
   it("lists the twelve constructs, and foot finds Footnote", () => {
@@ -150,5 +150,30 @@ describe("markup commands", () => {
     expect(changedSpan("tail", "head\ntail")).toEqual({ from: 0, to: 0, insert: "head\n" });
     expect(changedSpan("head", "head\ntail")).toEqual({ from: 4, to: 4, insert: "\ntail" });
     expect(changedSpan("abc", "xyz")).toEqual({ from: 0, to: 3, insert: "xyz" });
+  });
+});
+
+describe("command range", () => {
+  it("wraps the rendered selection even when the editor caret is collapsed", () => {
+    const body = "Hello world";
+    const range = commandRange({ anchor: 5, head: 5 }, { anchor: 6, head: 11 });
+    expect(applyCommand("emphasis", body, range.anchor, range.head)).toMatchObject({
+      text: "Hello *world*",
+    });
+    expect(applyCommand("strong", body, range.anchor, range.head)).toMatchObject({
+      text: "Hello **world**",
+    });
+  });
+
+  it("uses the editor range when the rendered pane has no selection", () => {
+    expect(commandRange({ anchor: 0, head: 4 }, null)).toEqual({ anchor: 0, head: 4 });
+  });
+
+  it("keeps a collapsed rendered caret, so empty marks still park the cursor between them", () => {
+    const range = commandRange({ anchor: 0, head: 4 }, { anchor: 5, head: 5 });
+    expect(applyCommand("emphasis", "Hello world", range.anchor, range.head)).toMatchObject({
+      text: "Hello** world",
+      head: 6,
+    });
   });
 });
