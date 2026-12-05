@@ -27,7 +27,7 @@ import {
 } from "../internals/book";
 import { FileHolds, hasNewRefresh, installDisk, type HeldFile } from "../internals/holds";
 import { bodyPlace, bookRelative, createPlaceWriter, manuscriptPlace, readingPlace, titlePlace } from "../internals/place";
-import { COMMANDS, applyCommand, changedSpan, latestLanguage, type CommandId, type MarkupCommand } from "../ui/commands";
+import { COMMANDS, applyCommand, changedSpan, commandRange, latestLanguage, type CommandId, type MarkupCommand, type SourceRange } from "../ui/commands";
 import { exportBook, exportChapter, exportDocxFiles, type ChapterExport } from "../export/export";
 import { nextMatch, previousMatch, type FindHit, type FindPart } from "../ui/find";
 import { chapterPdf, exportPdfWithPictures } from "../export/pdf";
@@ -803,9 +803,12 @@ function placeCursor(offset: number): void {
 }
 
 function setEditorCursor(offset: number): void {
-  const pos = clampedPos(offset);
+  setEditorSelection(offset, offset);
+}
+
+function setEditorSelection(anchor: number, head: number): void {
   editor.dispatch({
-    selection: { anchor: pos, head: pos },
+    selection: { anchor: clampedPos(anchor), head: clampedPos(head) },
     scrollIntoView: true,
   });
 }
@@ -2947,9 +2950,25 @@ function runCommand(id: CommandId): void {
 
 function applyEditingCommand(id: CommandId): void {
   if (!editing()) return;
-  const range = editor.state.selection.main;
+  const range = commandSelection();
   const result = applyCommand(id, editor.state.doc.toString(), range.anchor, range.head, latestLanguage(commandBodies()));
   dispatchEdit(result.text, result.anchor, result.head);
+}
+
+function commandSelection(): SourceRange {
+  return commandRange(editorRange(), renderedCommandRange());
+}
+
+function editorRange(): SourceRange {
+  const range = editor.state.selection.main;
+  return { anchor: range.anchor, head: range.head };
+}
+
+function renderedCommandRange(): SourceRange | null {
+  if (!renderedFocus) return null;
+  const caret = readCaret(renderedFocus);
+  if (!caret) return null;
+  return { anchor: caret.anchor, head: caret.head };
 }
 
 function dispatchEdit(text: string, anchor: number, head: number): void {
@@ -3840,7 +3859,7 @@ function syncPreviewCaret(): void {
 function movePreviewCaret(): void {
   const caret = readCaret(previewEl);
   if (!caret) return;
-  setEditorCursor(caret.head);
+  setEditorSelection(caret.anchor, caret.head);
 }
 
 function onRenderedKeyDown(event: KeyboardEvent): void {
