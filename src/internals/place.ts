@@ -186,3 +186,20 @@ function pairWidth(text: string, index: number): number {
   if (point === undefined) return 1;
   return point > 0xffff ? 2 : 1;
 }
+
+/** What the window shows, as the saved place should describe it. */
+export type ShownView =
+  | { kind: "none" }
+  | { kind: "manuscript" }
+  | { kind: "reading"; groupId: string }
+  | { kind: "body"; file: string; nodeId: string; body: string; anchor: number; head: number }
+  | { kind: "title"; title: string; anchor: number; head: number };
+
+/** The place to save for the view on screen. Null means no book is open, so the place is cleared. */
+export function viewPlace(shown: ShownView): BookPlace | null {
+  if (shown.kind === "none") return null;
+  if (shown.kind === "body") return bodyPlace(shown.file, shown.nodeId, shown.body, shown.anchor, shown.head);
+  if (shown.kind === "title") return titlePlace(shown.title, shown.anchor, shown.head);
+  if (shown.kind === "reading") return readingPlace(shown.groupId);
+  return manuscriptPlace();
+}

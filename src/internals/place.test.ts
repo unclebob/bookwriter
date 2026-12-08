@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bodyPlace, bookRelative, encodePlace, manuscriptPlace, parsePlace, readingPlace } from "./place";
+import { bodyPlace, bookRelative, encodePlace, manuscriptPlace, parsePlace, readingPlace, viewPlace, type ShownView } from "./place";
 
 describe("book place", () => {
   it("records a path relative to the book folder", () => {
@@ -48,5 +48,33 @@ describe("book place", () => {
         '{"kind":"body","file":"../secret.md","nodeId":"a","selection":{"kind":"caret","at":0}}',
       ),
     ).toThrow(/inside the book/);
+  });
+});
+
+describe("place of the view on screen", () => {
+  const caret = { body: "Hello", anchor: 5, head: 5 };
+
+  it("records the manuscript when no book is open or the book row is selected", () => {
+    expect(viewPlace({ kind: "manuscript" })).toEqual({ kind: "manuscript" });
+    expect(viewPlace({ kind: "none" })).toBeNull();
+  });
+
+  it("records a group shown straight through as a reading place", () => {
+    expect(viewPlace({ kind: "reading", groupId: "2026" })).toEqual({ kind: "reading", groupId: "2026" });
+  });
+
+  it("records the body of the section on screen, at the file it has now", () => {
+    const shown: ShownView = { kind: "body", file: "manuscript/020-2026/010-everything-changed.md", nodeId: "everything-changed", ...caret };
+    expect(encodePlace(viewPlace(shown)!)).toBe(
+      '{"kind":"body","file":"manuscript/020-2026/010-everything-changed.md","nodeId":"everything-changed","selection":{"kind":"caret","at":5}}',
+    );
+  });
+
+  it("records the title field when it has focus", () => {
+    expect(viewPlace({ kind: "title", title: "2045", anchor: 4, head: 4 })).toEqual({
+      kind: "title",
+      file: "book.yaml",
+      selection: { kind: "caret", at: 4 },
+    });
   });
 });
