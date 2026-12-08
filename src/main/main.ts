@@ -26,7 +26,7 @@ import {
   type HeldSave,
 } from "../internals/book";
 import { FileHolds, hasNewRefresh, installDisk, type HeldFile } from "../internals/holds";
-import { bodyPlace, bookRelative, createPlaceWriter, manuscriptPlace, readingPlace, titlePlace } from "../internals/place";
+import { bookRelative, createPlaceWriter, viewPlace, type ShownView } from "../internals/place";
 import { COMMANDS, applyCommand, changedSpan, commandRange, latestLanguage, type CommandId, type MarkupCommand, type SourceRange } from "../ui/commands";
 import { exportBook, exportChapter, exportDocxFiles, type ChapterExport } from "../export/export";
 import { nextMatch, previousMatch, type FindHit, type FindPart } from "../ui/find";
@@ -1537,6 +1537,7 @@ function finishReload(keep: string | null, resetHistory: boolean, captured: Relo
   loadRefreshedDocument(changed);
   markRestored(captured.kept);
   paintReload(loaded);
+  publishPlace();
 }
 
 function restoreKept(kept: OpenCapture | null): void {
@@ -2063,40 +2064,28 @@ async function joinedFlight(): Promise<void> {
 }
 
 function publishPlace(): void {
-  if (!book) {
-    places.submit(null);
-    return;
-  }
+  places.submit(viewPlace(shownView()));
+}
+
+function shownView(): ShownView {
+  if (!book) return { kind: "none" };
   if (document.activeElement === bookTitle) {
-    const anchor = bookTitle.selectionStart ?? 0;
-    const head = bookTitle.selectionEnd ?? anchor;
-    places.submit(titlePlace(bookTitle.value, anchor, head));
-    return;
-  }
-  if (!selectedId || selectedId === BOOK_ID) {
-    places.submit(manuscriptPlace());
-    return;
+    return { kind: "title", title: bookTitle.value, anchor: bookTitle.selectionStart ?? 0, head: bookTitle.selectionEnd ?? bookTitle.selectionStart ?? 0 };
   }
   const current = selected();
-  if (!current) {
-    places.submit(manuscriptPlace());
-    return;
-  }
-  if (current.node.kind === "group" && !editingProse) {
-    places.submit(readingPlace(current.node.header.id));
-    return;
-  }
+  if (!current) return { kind: "manuscript" };
+  if (current.node.kind === "group" && !editingProse) return { kind: "reading", groupId: current.node.header.id };
   const selection = editor.state.selection.main;
-  places.submit(
-    bodyPlace(
-      bookRelative(book.root, filePath(current.node)),
-      current.node.header.id,
-      editor.state.doc.toString(),
-      selection.anchor,
-      selection.head,
-    ),
-  );
+  return {
+    kind: "body",
+    file: bookRelative(book.root, filePath(current.node)),
+    nodeId: current.node.header.id,
+    body: editor.state.doc.toString(),
+    anchor: selection.anchor,
+    head: selection.head,
+  };
 }
+
 
 function bookParent(): string | undefined {
   return book ? parentPath(book.root) : undefined;
