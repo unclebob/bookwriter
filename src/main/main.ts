@@ -6,7 +6,6 @@ import { closeSearchPanel, findNext, findPrevious, getSearchQuery, openSearchPan
 import { EditorSelection, EditorState, Transaction } from "@codemirror/state";
 import { EditorView, keymap, panels, type Command } from "@codemirror/view";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { Menu, MenuItem, PredefinedMenuItem, Submenu } from "@tauri-apps/api/menu";
@@ -52,7 +51,7 @@ import {
 } from "../ui/renderedEdit";
 import { previewClick } from "../ui/view";
 import { clampPreviewWidth, previewWidthFromPointer } from "../ui/split";
-import { allowBook, clearPlace, ensureCompanion, pandocDocx, readRefresh, setOpenBook, startupBookPath, stopCompanion, tauriFs, writePlace } from "../ui/tauriFs";
+import { allowBook, clearPlace, pandocDocx, readRefresh, setOpenBook, startupBookPath, tauriFs, writePlace } from "../ui/tauriFs";
 import { dropRedo, emptyTrail, historyStep, noteVisit, redoVisit, undoVisit, type Trail } from "../ui/trail";
 
 const fs = tauriFs;
@@ -1667,7 +1666,6 @@ async function openCanonical(full: string): Promise<void> {
   preserved = null;
   await setOpenBook(book.root);
   appliedToken = await readRefresh().catch(() => null);
-  void ensureCompanion().catch((error: unknown) => showWarnings([String(error)]));
   watchCompanion();
   watchSaves();
   publishPlace();
@@ -4412,10 +4410,6 @@ bookTitle.addEventListener("change", () => {
   titleDirty = true;
   void flush().then(() => renderOutline());
 });
-void getCurrentWindow().onCloseRequested(async () => {
-  await stopCompanion().catch(() => undefined);
-});
-
 paletteInput.addEventListener("input", () => {
   paletteIndex = 0;
   drawPalette();

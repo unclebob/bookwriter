@@ -31,14 +31,6 @@ export function setOpenBook(root: string): Promise<void> {
   return invoke("set_open_book", { root });
 }
 
-export function ensureCompanion(): Promise<void> {
-  return invoke("ensure_companion");
-}
-
-export function stopCompanion(): Promise<void> {
-  return invoke("stop_companion");
-}
-
 export function readRefresh(): Promise<string | null> {
   return invoke("read_refresh");
 }

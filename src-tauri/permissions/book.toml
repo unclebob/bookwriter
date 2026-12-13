@@ -15,8 +15,6 @@ commands.allow = [
   "startup_book_path",
   "pandoc_docx",
   "set_open_book",
-  "ensure_companion",
-  "stop_companion",
   "read_refresh",
   "write_place",
   "clear_place",
