@@ -1,8 +1,13 @@
+use crate::bridge::{serve, Reply, RunningBridge};
+use serde::Serialize;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use tauri::State;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, State};
 
 #[derive(Default)]
 pub struct BookShell(Mutex<BookState>);
@@ -10,11 +15,115 @@ pub struct BookShell(Mutex<BookState>);
 #[derive(Default)]
 struct BookState {
     root: Option<PathBuf>,
+    bridge: Option<RunningBridge>,
+    shared: Arc<BridgeShared>,
+}
+
+#[derive(Default)]
+struct BridgeShared {
+    pending: Mutex<std::collections::HashMap<u64, SyncSender<String>>>,
+    next_id: AtomicU64,
+}
+
+#[derive(Clone, Serialize)]
+struct BridgeCall {
+    id: u64,
+    body: String,
 }
 
 #[tauri::command]
-pub fn set_open_book(state: State<'_, BookShell>, root: String) -> Result<(), String> {
-    open_book(&state, root)
+pub fn set_open_book(
+    app: AppHandle,
+    state: State<'_, BookShell>,
+    root: String,
+) -> Result<(), String> {
+    let shared = lock(&state)?.shared.clone();
+    attach_bridge(&state, root, editor_reply(app, shared))
+}
+
+#[tauri::command]
+pub fn bridge_reply(state: State<'_, BookShell>, id: u64, body: String) -> Result<(), String> {
+    let shared = lock(&state)?.shared.clone();
+    let sender = shared
+        .pending
+        .lock()
+        .map_err(|_| "Book state is unavailable.".to_string())?
+        .remove(&id)
+        .ok_or_else(|| "The bridge request is no longer waiting.".to_string())?;
+    sender
+        .send(body)
+        .map_err(|_| "The bridge dropped the reply.".to_string())
+}
+
+pub fn attach_bridge(shell: &BookShell, root: String, reply: Reply) -> Result<(), String> {
+    let path = canonical_directory(Path::new(&root))?;
+    if let Some((bridge, old)) = take_previous(shell, &path)? {
+        bridge.shutdown(&old);
+    }
+    if bridge_open(shell)? {
+        return Ok(());
+    }
+    let running = serve(&path, reply)?;
+    lock(shell)?.bridge = Some(running);
+    Ok(())
+}
+
+pub fn close_bridge(shell: &BookShell) {
+    let taken = lock(shell).ok().and_then(|mut state| {
+        let root = state.root.clone();
+        state.bridge.take().map(|bridge| (bridge, root))
+    });
+    if let Some((bridge, root)) = taken {
+        if let Some(root) = root {
+            bridge.shutdown(&root);
+        }
+    }
+}
+
+fn take_previous(
+    shell: &BookShell,
+    path: &Path,
+) -> Result<Option<(RunningBridge, PathBuf)>, String> {
+    let mut state = lock(shell)?;
+    if state.root.as_deref() == Some(path) && state.bridge.is_some() {
+        return Ok(None);
+    }
+    let old = state.root.clone();
+    state.root = Some(path.to_path_buf());
+    Ok(state.bridge.take().zip(old))
+}
+
+fn bridge_open(shell: &BookShell) -> Result<bool, String> {
+    Ok(lock(shell)?.bridge.is_some())
+}
+
+fn editor_reply(app: AppHandle, shared: Arc<BridgeShared>) -> Reply {
+    Arc::new(move |body: &str| ask_editor(&app, &shared, body))
+}
+
+fn ask_editor(app: &AppHandle, shared: &BridgeShared, body: &str) -> Result<String, String> {
+    let id = shared.next_id.fetch_add(1, Ordering::SeqCst);
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    shared
+        .pending
+        .lock()
+        .map_err(|_| "Book state is unavailable.".to_string())?
+        .insert(id, sender);
+    app.emit(
+        "bridge-request",
+        BridgeCall {
+            id,
+            body: body.to_string(),
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    match receiver.recv_timeout(Duration::from_secs(5)) {
+        Ok(text) => Ok(text),
+        Err(_) => {
+            let _ = shared.pending.lock().map(|mut pending| pending.remove(&id));
+            Err("Bookwriter did not answer the bridge.".into())
+        }
+    }
 }
 
 pub fn open_book(shell: &BookShell, root: String) -> Result<(), String> {
@@ -113,6 +222,15 @@ pub(crate) fn reject_symlink(path: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    replace_temp(path, bytes, false)
+}
+
+pub(crate) fn atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    reject_symlink(path)?;
+    replace_temp(path, bytes, true)
+}
+
+fn replace_temp(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
     let parent = path.parent().ok_or("path has no folder")?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     let temp = parent.join(format!(
@@ -122,7 +240,28 @@ pub(crate) fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
             .unwrap_or("place")
     ));
     write_temp(&temp, bytes)?;
-    fs::rename(&temp, path).map_err(|error| error.to_string())
+    if private {
+        private_mode(&temp)?;
+    }
+    fs::rename(&temp, path).map_err(|error| error.to_string())?;
+    if private {
+        private_mode(path)?;
+    }
+    Ok(())
+}
+
+fn private_mode(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        return fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string());
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
 }
 
 fn write_temp(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -179,6 +318,33 @@ mod tests {
         clear_place_file(&shell).unwrap();
         assert!(!place.exists());
         clear_place_file(&shell).unwrap();
+    }
+
+    #[test]
+    fn switching_books_moves_the_bridge_and_the_same_book_keeps_it() {
+        let first = temp_dir().canonicalize().unwrap();
+        let second = temp_dir().canonicalize().unwrap();
+        let shell = BookShell::default();
+        let reply = quiet_reply();
+        attach_bridge(&shell, first.to_string_lossy().into_owned(), reply.clone()).unwrap();
+        let port = bridge_port(&first);
+        attach_bridge(&shell, first.to_string_lossy().into_owned(), reply.clone()).unwrap();
+        assert_eq!(bridge_port(&first), port);
+        attach_bridge(&shell, second.to_string_lossy().into_owned(), quiet_reply()).unwrap();
+        assert!(!first.join(".bookwriter").join("bridge.json").exists());
+        assert_ne!(bridge_port(&second), port);
+        close_bridge(&shell);
+        assert!(!second.join(".bookwriter").join("bridge.json").exists());
+    }
+
+    fn quiet_reply() -> crate::bridge::Reply {
+        std::sync::Arc::new(|body: &str| Ok(body.to_string()))
+    }
+
+    fn bridge_port(root: &Path) -> u16 {
+        let text = fs::read_to_string(root.join(".bookwriter").join("bridge.json")).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value["port"].as_u64().unwrap() as u16
     }
 
     #[test]

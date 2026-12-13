@@ -12,6 +12,7 @@ describe("window close", () => {
   it("does not grant a companion launcher", async () => {
     const path = new URL("../src-tauri/permissions/book.toml", import.meta.url);
     const permissions = await readFile(path, "utf8");
+    expect(permissions).toContain("bridge_reply");
     expect(permissions).not.toContain("ensure_companion");
     expect(permissions).not.toContain("stop_companion");
     expect("ensureCompanion" in api).toBe(false);
