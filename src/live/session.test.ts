@@ -52,6 +52,7 @@ function hostFor(options: {
   nodes: TreeNode[];
   view?: EditorView | null;
   openId?: string | null;
+  editorId?: string | null;
   editing?: boolean;
   dirty?: string[];
   parked?: Map<string, EditorState>;
@@ -65,6 +66,7 @@ function hostFor(options: {
     title: "Trial",
     nodes: options.nodes,
     openId: options.openId === undefined ? "inward" : options.openId,
+    editorId: options.editorId,
     editing: options.editing ?? true,
     view: options.view === undefined ? null : options.view,
     dirty: new Set(options.dirty ?? []),
@@ -103,30 +105,225 @@ function hashOf(body: string, nodeHeader: Header = header): string {
   return contentHash(serializeSection(nodeHeader, body));
 }
 
+async function placeAt(body: string, head: number) {
+  const view = viewOf(body, head);
+  const section = node("/books/trial", body);
+  const { host } = hostFor({ nodes: [section], view });
+  return ok<{
+    line: number;
+    line_text: string;
+    paragraph: string;
+    before: string;
+    after: string;
+    open: boolean;
+    dirty: boolean;
+    kind: string;
+  }>(await answer(host, { method: "get_place" }));
+}
+
+function messageOf(result: ToolResult): string {
+  return result.ok ? "" : result.error.message;
+}
+
 describe("live manuscript edges", () => {
-  it("pins the boundaries a mutant would move", async () => {
+  it("reports the line and paragraph a caret is standing on", async () => {
+    expect(await placeAt("ab\ncd", 0)).toMatchObject({ line: 1, line_text: "ab", paragraph: "ab\ncd" });
+    expect(await placeAt("ab\ncd", 2)).toMatchObject({ line: 1, line_text: "ab" });
+    expect(await placeAt("ab\ncd", 3)).toMatchObject({ line: 2, line_text: "cd" });
+    expect(await placeAt("\nab", 0)).toMatchObject({ line: 2, line_text: "" });
+    expect(await placeAt("\nSecond", 1)).toMatchObject({ line: 2, line_text: "Second" });
+    expect(await placeAt("\n\nB", 0)).toMatchObject({ paragraph: "" });
+    expect(await placeAt("\n\nB", 2)).toMatchObject({ paragraph: "B" });
+    expect(await placeAt("A\n\nB", 1)).toMatchObject({ paragraph: "A" });
+    expect(await placeAt("A\n\nB", 3)).toMatchObject({ paragraph: "B" });
+    expect(await placeAt("A\n\n\n\nB", 5)).toMatchObject({ paragraph: "B" });
+    expect(await placeAt("A\n \nB", 4)).toMatchObject({ paragraph: "B" });
+    expect(await placeAt("A\n\t\nB", 4)).toMatchObject({ paragraph: "B" });
+  });
+
+  it("names the sentences on either side of the caret", async () => {
+    expect(await placeAt("One. Two.", 0)).toMatchObject({ before: "", after: "One." });
+    expect(await placeAt("One. Two.", 5)).toMatchObject({ before: "One.", after: "Two." });
+    expect(await placeAt("One. Two.", 9)).toMatchObject({ before: "Two.", after: "" });
+    expect(await placeAt("One.\nTwo.", 5)).toMatchObject({ before: "One.", after: "Two." });
+    expect(await placeAt("Go! Now.", 4)).toMatchObject({ before: "Go!", after: "Now." });
+    expect(await placeAt("Why? Now.", 5)).toMatchObject({ before: "Why?", after: "Now." });
+    expect(await placeAt("Wow!! Next.", 6)).toMatchObject({ before: "!", after: "Next." });
+    expect(await placeAt(". Hi.", 2)).toMatchObject({ before: ".", after: "Hi." });
+  });
+
+  it("stops a search at one hundred hits and keeps a match at the first character", async () => {
     const root = "/books/trial";
-    const many = `${"a ".repeat(120)}`;
-    const section = node(root, many);
-    const { host } = hostFor({ nodes: [section], view: null, openId: null, editing: false, now: "2026-12-13T14:25:07.123Z" });
-    const hits = ok<{ hits: unknown[] }>(await answer(host, { method: "search_book", params: { query: "a" } }));
-    expect(hits.hits).toHaveLength(100);
-    const emptyMatch = ok<{ hits: Array<{ snippet: string }> }>(
-      await answer(host, { method: "search_book", params: { query: "a*", regex: true } }),
+    const section = node(root, "a ".repeat(120));
+    const { host } = hostFor({ nodes: [section], view: null, openId: null, editing: false });
+    const capped = ok<{ hits: unknown[] }>(await answer(host, { method: "search_book", params: { query: "a" } }));
+    expect(capped.hits).toHaveLength(100);
+    const regex = ok<{ hits: unknown[] }>(
+      await answer(host, { method: "search_book", params: { query: "a", regex: true } }),
     );
-    expect(emptyMatch.hits.length).toBeGreaterThan(0);
-    expect(await answer(host, { method: "nope" })).toMatchObject({ ok: false });
-    expect(await answer(host, null)).toMatchObject({ ok: false });
-    expect(await answer(host, { method: "", params: {} })).toMatchObject({ ok: false });
-    expect(await answer(host, { method: "list_nodes", params: [] })).toMatchObject({ ok: false });
-    expect(await answer(host, { method: "edit_node", params: { node_id: "inward" } })).toMatchObject({ ok: false });
-    expect(await answer(host, { method: "edit_node", params: { node_id: "inward", expected_hash: "x", edits: [] } })).toMatchObject({ ok: false });
-    expect(await answer(host, { method: "edit_node", params: { node_id: "inward", expected_hash: "x", edits: [null] } })).toMatchObject({ ok: false });
-    expect(await answer(host, { method: "edit_node", params: { node_id: "inward", expected_hash: "x", edits: [{ search: "a" }] } })).toMatchObject({ ok: false });
-    const archived = ok<{ file_path: string }>(
-      await answer({ ...host, fs: nodeFs(), root: (await import("node:os")).tmpdir() }, { method: "archive_node", params: { node_id: "inward", label: "!!!" } }),
+    expect(regex.hits).toHaveLength(100);
+    const first = node(root, "ab");
+    const leading = hostFor({ nodes: [first], view: null, openId: null, editing: false });
+    const found = ok<{ hits: Array<{ snippet: string }> }>(
+      await answer(leading.host, { method: "search_book", params: { query: "a" } }),
     );
-    expect(archived.file_path.endsWith(".md") || archived.file_path.includes("snapshot")).toBe(true);
+    expect(found.hits).toEqual([{ node_id: "inward", file_path: "manuscript/010-inward.md", line: 1, snippet: "ab" }]);
+    const overlapped = node(root, "aaa");
+    const overlap = hostFor({ nodes: [overlapped], view: null, openId: null, editing: false });
+    const pairs = ok<{ hits: unknown[] }>(await answer(overlap.host, { method: "search_book", params: { query: "aa" } }));
+    expect(pairs.hits).toHaveLength(1);
+    const empties = node(root, "bbb");
+    const emptyHost = hostFor({ nodes: [empties], view: null, openId: null, editing: false });
+    const blanks = ok<{ hits: unknown[] }>(
+      await answer(emptyHost.host, { method: "search_book", params: { query: "a*", regex: true } }),
+    );
+    expect(blanks.hits).toHaveLength(0);
+    const open = ok<{ hits: unknown[] }>(await answer(host, { method: "search_book", params: { query: "a", scope: "" } }));
+    expect(open.hits).toHaveLength(100);
+  });
+
+  it("rejects each malformed bridge request for its own reason", async () => {
+    const section = node("/books/trial", "alpha beta gamma");
+    const { host } = hostFor({ nodes: [section], view: null, openId: null, editing: false });
+    expect(messageOf(await answer(host, 1))).toContain("not an object");
+    expect(messageOf(await answer(host, null))).toContain("not an object");
+    expect(messageOf(await answer(host, { method: 1, params: {} }))).toContain("no method");
+    expect(messageOf(await answer(host, { method: "", params: {} }))).toContain("no method");
+    expect(messageOf(await answer(host, { method: "list_nodes", params: null }))).toContain("not an object");
+    expect(messageOf(await answer(host, { method: "list_nodes", params: [] }))).toContain("not an object");
+    const hash = hashOf(section.body);
+    expect(messageOf(await answer(host, { method: "edit_node", params: { expected_hash: hash, body: "x" } }))).toContain("node_id");
+    expect(messageOf(await answer(host, { method: "edit_node", params: { node_id: "inward", body: "x" } }))).toContain("expected_hash");
+    expect(messageOf(await answer(host, { method: "edit_node", params: { node_id: "inward", expected_hash: hash, edits: [] } }))).toContain("non-empty");
+    expect(messageOf(await answer(host, { method: "edit_node", params: { node_id: "inward", expected_hash: hash, edits: "ab" } }))).toContain("non-empty");
+    expect(
+      messageOf(
+        await answer(host, { method: "edit_node", params: { node_id: "inward", expected_hash: hash, edits: [{ search: "beta" }] } }),
+      ),
+    ).toContain("replace");
+    expect(
+      messageOf(await answer(host, { method: "edit_node", params: { node_id: "inward", expected_hash: hash, edits: [null] } })),
+    ).toContain("search");
+    expect(section.body).toBe("alpha beta gamma");
+    const replaced = ok<{ reason: string }>(
+      await answer(host, {
+        method: "edit_node",
+        params: { node_id: "inward", expected_hash: hash, edits: [{ search: "beta", replace: "verse" }], reason: "" },
+      }),
+    );
+    expect(section.body).toBe("alpha verse gamma");
+    expect(replaced.reason).toBe("");
+    expect(messageOf(await answer(host, { method: "archive_node", params: { label: "keep" } }))).toContain("node_id");
+    expect(messageOf(await answer(host, { method: "archive_node", params: { node_id: "inward" } }))).toContain("label");
+    expect(messageOf(await answer(host, { method: "archive_node", params: { node_id: "inward", label: "   " } }))).toContain("label");
+  });
+
+  it("archives the parked buffer, a clean editor, and a second copy", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bookwriter-edge-"));
+    const fs = nodeFs();
+    const section = node(root, "Memory.\n");
+    await fs.mkdir(`${root}/manuscript`);
+    await fs.writeText(`${root}/manuscript/010-inward.md`, serializeSection(header, "Disk.\n"));
+    const parked = new Map<string, EditorState>();
+    parked.set("inward", EditorState.create({ doc: "Parked live." }));
+    const parkedHost = hostFor({
+      root,
+      nodes: [section],
+      view: null,
+      openId: null,
+      editing: false,
+      parked,
+      fs,
+      now: "2026-12-13T14:25:07.123Z",
+    });
+    const fromParked = ok<{ file_path: string }>(
+      await answer(parkedHost.host, { method: "archive_node", params: { node_id: "inward", label: "parked" } }),
+    );
+    expect(await readFile(join(root, fromParked.file_path), "utf8")).toContain("Parked live.");
+
+    const view = viewOf("Live.\n", 0);
+    const editing = hostFor({
+      root,
+      nodes: [section],
+      view,
+      editorId: "inward",
+      editing: true,
+      fs,
+      now: "2026-12-13T14:25:07.123Z",
+    });
+    const fromEditor = ok<{ file_path: string }>(
+      await answer(editing.host, { method: "archive_node", params: { node_id: "inward", label: "live" } }),
+    );
+    expect(await readFile(join(root, fromEditor.file_path), "utf8")).toContain("Live.");
+
+    const dirtySame = hostFor({
+      root,
+      nodes: [node(root, "Same.\n")],
+      view: viewOf("Same.\n", 0),
+      editorId: "inward",
+      dirty: ["inward"],
+      fs,
+      now: "2026-12-13T14:25:07.123Z",
+    });
+    const flagged = ok<{ file_path: string }>(
+      await answer(dirtySame.host, { method: "archive_node", params: { node_id: "inward", label: "flagged" } }),
+    );
+    expect(await readFile(join(root, flagged.file_path), "utf8")).toContain("Same.");
+    expect(await readFile(join(root, flagged.file_path), "utf8")).not.toContain("Disk.");
+
+    const closed = hostFor({
+      root,
+      nodes: [section],
+      view: null,
+      openId: null,
+      editing: false,
+      fs,
+      now: "2026-12-13T14:25:07.123Z",
+    });
+    section.body = "Memory.\n";
+    const first = ok<{ file_path: string }>(
+      await answer(closed.host, { method: "archive_node", params: { node_id: "inward", label: "keep" } }),
+    );
+    const second = ok<{ file_path: string }>(
+      await answer(closed.host, { method: "archive_node", params: { node_id: "inward", label: "keep" } }),
+    );
+    const third = ok<{ file_path: string }>(
+      await answer(closed.host, { method: "archive_node", params: { node_id: "inward", label: "keep" } }),
+    );
+    expect(second.file_path).not.toBe(first.file_path);
+    expect(second.file_path).toContain("-2.md");
+    expect(third.file_path).toContain("-3.md");
+    const unnamed = ok<{ file_path: string }>(
+      await answer(closed.host, { method: "archive_node", params: { node_id: "inward", label: "!!!" } }),
+    );
+    expect(unnamed.file_path).toContain("snapshot");
+  });
+
+  it("reads the editor named by editorId and leaves a different editor alone", async () => {
+    const root = "/books/trial";
+    const inward = node(root, "Disk.", "inward", "010");
+    const other = node(root, "Other.", "other", "020");
+    const view = viewOf("Live.", 0);
+    const { host } = hostFor({ nodes: [inward, other], view, editorId: "inward", openId: "other", editing: false });
+    const read = ok<{ body: string }>(await answer(host, { method: "read_node", params: { node_id: "inward" } }));
+    expect(read.body).toBe("Live.");
+    const untouched = ok<{ body: string }>(await answer(host, { method: "read_node", params: { node_id: "other" } }));
+    expect(untouched.body).toBe("Other.");
+    const closed = hostFor({ nodes: [inward], view: null, openId: null, editing: false });
+    expect(ok<{ body: string }>(await answer(closed.host, { method: "read_node", params: { node_id: "inward" } })).body).toBe("Disk.");
+
+    const hash = hashOf("Other.", { ...header, id: "other", title: "other" });
+    ok(
+      await answer(host, {
+        method: "edit_node",
+        params: { node_id: "other", expected_hash: hash, body: "Changed." },
+      }),
+    );
+    expect(other.body).toBe("Changed.");
+    expect(view.state.doc.toString()).toBe("Live.");
+
+    const missing = hostFor({ nodes: [inward], view, openId: "ghost", editing: true });
+    expect(ok(await answer(missing.host, { method: "get_place" }))).toEqual({ open: true, kind: "manuscript", dirty: false });
   });
 });
 

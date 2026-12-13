@@ -105,12 +105,10 @@ struct Incoming {
 fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Incoming, String> {
     let header = read_header(reader)?;
     let length = content_length(&header)?;
-    let mut bytes = vec![0; length];
-    if length > 0 {
-        reader
-            .read_exact(&mut bytes)
-            .map_err(|error| error.to_string())?;
-    }
+    let mut bytes = vec![u8::default(); length];
+    reader
+        .read_exact(&mut bytes)
+        .map_err(|error| error.to_string())?;
     let body = String::from_utf8(bytes).map_err(|_| "The bridge body is not UTF-8.".to_string())?;
     Ok(Incoming { header, body })
 }
@@ -121,7 +119,7 @@ fn read_header(reader: &mut BufReader<TcpStream>) -> Result<String, String> {
         if header.len() > 65_536 {
             return Err("The bridge header is too large.".into());
         }
-        let mut byte = [0];
+        let mut byte = [u8::default()];
         let read = reader.read(&mut byte).map_err(|error| error.to_string())?;
         if read == 0 {
             return Err("The bridge request closed.".into());
@@ -325,17 +323,55 @@ pub(crate) fn started_at(now: SystemTime) -> String {
 }
 
 fn civil_from_days(days: i64) -> (i32, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
-    let year = (if month <= 2 { y + 1 } else { y }) as i32;
-    (year, month, day)
+    let (year, day_of_year) = year_and_day(days);
+    month_and_day(year, day_of_year)
+}
+
+fn year_and_day(mut days: i64) -> (i32, i64) {
+    let mut year = 1970;
+    while days >= year_length(year) {
+        days -= year_length(year);
+        year += 1;
+    }
+    while days < 0 {
+        year -= 1;
+        days += year_length(year);
+    }
+    (year, days)
+}
+
+fn year_length(year: i32) -> i64 {
+    if leap_year(year) {
+        366
+    } else {
+        365
+    }
+}
+
+fn leap_year(year: i32) -> bool {
+    if year % 400 == 0 {
+        return true;
+    }
+    if year % 100 == 0 {
+        return false;
+    }
+    year % 4 == 0
+}
+
+fn month_and_day(year: i32, mut day: i64) -> (i32, u32, u32) {
+    let lengths = month_lengths(leap_year(year));
+    for (month, length) in (1u32..).zip(lengths.into_iter().take(11)) {
+        if day < length {
+            return (year, month, (day + 1) as u32);
+        }
+        day -= length;
+    }
+    (year, 12, (day + 1) as u32)
+}
+
+fn month_lengths(leap: bool) -> [i64; 12] {
+    let february = if leap { 29 } else { 28 };
+    [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 }
 
 #[cfg(test)]
@@ -363,16 +399,20 @@ mod tests {
         })
     }
 
-    fn post_bytes(port: u16, bytes: &str) -> (u16, String) {
+    fn post_raw(port: u16, bytes: &[u8]) -> (u16, String) {
         let mut stream = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
-        stream.write_all(bytes.as_bytes()).unwrap();
+        stream.write_all(bytes).unwrap();
         let mut text = String::new();
         stream.read_to_string(&mut text).unwrap();
         let status = text.split_whitespace().nth(1).unwrap().parse().unwrap();
         (status, text)
+    }
+
+    fn post_bytes(port: u16, bytes: &str) -> (u16, String) {
+        post_raw(port, bytes.as_bytes())
     }
 
     fn post(port: u16, token: Option<&str>, body: &str) -> (u16, String) {
@@ -421,6 +461,70 @@ mod tests {
         assert_eq!(started_at(UNIX_EPOCH), "1970-01-01T00:00:00Z");
         let later = UNIX_EPOCH + Duration::from_secs(1_766_000_000);
         assert_eq!(started_at(later), "2025-12-17T19:33:20Z");
+    }
+
+    #[test]
+    fn names_month_boundaries_leap_days_and_the_day_before_the_epoch() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(31), (1970, 2, 1));
+        assert_eq!(civil_from_days(304), (1970, 11, 1));
+        assert_eq!(civil_from_days(350), (1970, 12, 17));
+        assert_eq!(civil_from_days(365), (1971, 1, 1));
+        assert_eq!(civil_from_days(789), (1972, 2, 29));
+        assert_eq!(civil_from_days(790), (1972, 3, 1));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
+        assert_eq!(civil_from_days(-25567), (1900, 1, 1));
+        assert_eq!(civil_from_days(-25509), (1900, 2, 28));
+        assert_eq!(civil_from_days(11016), (2000, 2, 29));
+        let leap_day = UNIX_EPOCH + Duration::from_secs(789 * 86_400);
+        assert_eq!(started_at(leap_day), "1972-02-29T00:00:00Z");
+    }
+
+    #[test]
+    fn allows_a_body_at_the_limit_and_rejects_one_byte_past_it() {
+        let at_limit = format!("Content-Length: {BODY_LIMIT}\r\n");
+        assert_eq!(content_length(&at_limit).unwrap(), BODY_LIMIT);
+        let over = format!("Content-Length: {}\r\n", BODY_LIMIT + 1);
+        let error = content_length(&over).unwrap_err();
+        assert!(error.contains("too large"));
+    }
+
+    #[test]
+    fn tells_a_missing_token_from_a_missing_route_and_from_a_ping() {
+        let dir = temp_dir();
+        let bridge = serve(&dir, Arc::new(|body| Ok(body.to_string()))).unwrap();
+        let saved = record(&dir);
+        let (status, text) = post_bytes(
+            saved.port,
+            "POST /rpc HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}",
+        );
+        assert_eq!(status, 401);
+        assert!(text.starts_with("HTTP/1.1 401 Unauthorized"));
+        assert!(text.contains("\"ok\":false"));
+
+        let (status, text) = post_bytes(
+            saved.port,
+            &format!("GET /rpc HTTP/1.1\r\nAuthorization: Bearer {}\r\n\r\n", saved.token),
+        );
+        assert_eq!(status, 404);
+        assert!(text.starts_with("HTTP/1.1 404 Not Found"));
+        assert!(text.contains("\"ok\":false"));
+
+        let (status, body) = post(saved.port, Some(&saved.token), "not-json");
+        assert_eq!(status, 200);
+        assert_eq!(body, "not-json");
+
+        let mut header = format!(
+            "POST /rpc HTTP/1.1\r\nAuthorization: Bearer {}\r\nX-Pad: ",
+            saved.token
+        )
+        .into_bytes();
+        header.resize(65_533, b'A');
+        header.extend(b"\r\n\r\n");
+        let (status, text) = post_raw(saved.port, &header);
+        assert_eq!(status, 200);
+        assert!(text.contains("HTTP/1.1 200 OK"));
+        bridge.shutdown(&dir);
     }
 
     #[test]
