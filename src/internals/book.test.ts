@@ -81,6 +81,34 @@ describe("planMove", () => {
   });
 });
 
+describe("read-only load", () => {
+  it("does not create a manuscript or a trash folder", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bookwriter-"));
+    const fs = nodeFs();
+    await fs.writeText(join(root, "book.yaml"), "title: Trial\n");
+    const bare = await loadBook(fs, root, { write: false });
+    expect(bare.nodes).toEqual([]);
+    expect(bare.warnings.join(" ")).toContain("no manuscript");
+    await expect(access(join(root, "manuscript"))).rejects.toThrow();
+
+    await fs.mkdir(join(root, "manuscript"));
+    await fs.writeText(
+      join(root, "manuscript", "010-inward.md"),
+      serializeSection(
+        { id: "inward", title: "Inward", synopsis: "", status: "draft", role: "body", unit: "text" },
+        "A dependency points inward.\n",
+      ),
+    );
+    const book = await loadBook(fs, root, { write: false });
+    expect(book.warnings).toEqual([]);
+    expect(book.title).toBe("Trial");
+    expect(book.nodes.map((node) => node.header.id)).toEqual(["inward"]);
+    expect(book.nodes[0].body).toBe("A dependency points inward.\n");
+    await expect(access(join(root, "manuscript", "trash"))).rejects.toThrow();
+    await expect(access(join(root, "manuscript", "trash", "_index.md"))).rejects.toThrow();
+  });
+});
+
 describe("manuscript order", () => {
   it("sorts by prefix number, then by name, and skips the trash", () => {
     const section = (id: string): TreeNode => ({
