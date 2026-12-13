@@ -1,0 +1,167 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
+import { runTool, type ToolPayload } from "./dispatch";
+
+export type McpEndpoint = {
+  port: number;
+  close(): Promise<void>;
+};
+
+const bookPath = z.string().optional().describe("Book folder. Defaults to BOOKWRITER_DEFAULT_BOOK.");
+
+export async function startMcp(options: { token: string; port: number }): Promise<McpEndpoint> {
+  const http = createServer((req, res) => {
+    void handle(req, res, options.token);
+  });
+  await listen(http, options.port);
+  return {
+    port: boundPort(http),
+    close: () => closeServer(http),
+  };
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse, token: string): Promise<void> {
+  if (!bearerOk(req, token)) {
+    sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "Bearer token rejected." } });
+    return;
+  }
+  if (!req.url?.startsWith("/mcp")) {
+    sendJson(res, 404, { ok: false, error: { code: "not_found", message: "The MCP endpoint is /mcp." } });
+    return;
+  }
+  const server = createBookServer();
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  await server.connect(transport);
+  await transport.handleRequest(req, res);
+  res.on("close", () => {
+    void transport.close();
+    void server.close();
+  });
+}
+
+function createBookServer(): McpServer {
+  const server = new McpServer({ name: "bookwriter", version: "0.1.0" });
+  registerReads(server);
+  registerWrites(server);
+  return server;
+}
+
+function registerReads(server: McpServer): void {
+  server.registerTool(
+    "list_nodes",
+    {
+      description: "List the manuscript in tree order. Uses the open editor when Bookwriter is running, otherwise the files on disk.",
+      inputSchema: { book_path: bookPath },
+      annotations: { readOnlyHint: true },
+    },
+    (args) => perform("list_nodes", args),
+  );
+  server.registerTool(
+    "get_place",
+    {
+      description: "The caret in the open editor: node, line, paragraph, and the sentences before and after it. { open: false } when Bookwriter is not open for this book.",
+      inputSchema: { book_path: bookPath },
+      annotations: { readOnlyHint: true },
+    },
+    (args) => perform("get_place", args),
+  );
+  server.registerTool(
+    "read_node",
+    {
+      description: "Frontmatter, body, and the content hash of one node. The hash covers the canonical section text. Unsaved editor text is included when Bookwriter is open.",
+      inputSchema: { node_id: z.string(), book_path: bookPath },
+      annotations: { readOnlyHint: true },
+    },
+    (args) => perform("read_node", args),
+  );
+  server.registerTool(
+    "search_book",
+    {
+      description: "Search manuscript nodes. Set regex to true to treat query as a regular expression. scope limits the search to one node id. The trash is skipped unless it is the scope.",
+      inputSchema: {
+        query: z.string(),
+        scope: z.string().optional(),
+        regex: z.boolean().optional(),
+        book_path: bookPath,
+      },
+      annotations: { readOnlyHint: true },
+    },
+    (args) => perform("search_book", args),
+  );
+}
+
+function registerWrites(server: McpServer): void {
+  server.registerTool(
+    "edit_node",
+    {
+      description:
+        "Replace a node body, or apply search-and-replace edits, when expected_hash still matches. Refused when Bookwriter is closed. A conflict returns the current hash and does not change the text. Cmd-Z in Bookwriter undoes a landed edit.",
+      inputSchema: {
+        node_id: z.string(),
+        expected_hash: z.string(),
+        body: z.string().optional(),
+        edits: z.array(z.object({ search: z.string(), replace: z.string(), regex: z.boolean().optional() })).optional(),
+        reason: z.string().optional(),
+        book_path: bookPath,
+      },
+    },
+    (args) => perform("edit_node", args),
+  );
+  server.registerTool(
+    "archive_node",
+    {
+      description: "Snapshot a node into .bookwriter/archive/ with metadata. Uses the unsaved buffer when the node is dirty. Refused when Bookwriter is closed.",
+      inputSchema: { node_id: z.string(), label: z.string(), book_path: bookPath },
+    },
+    (args) => perform("archive_node", args),
+  );
+}
+
+async function perform(name: string, args: Record<string, unknown>) {
+  try {
+    return payload(await runTool(name, args));
+  } catch (error) {
+    return payload({ ok: false, error: { code: "bad_request", message: String(error) } });
+  }
+}
+
+function payload(body: ToolPayload) {
+  const text = JSON.stringify(body.ok ? body.result : body.error, null, 2);
+  return { content: [{ type: "text" as const, text }], isError: !body.ok };
+}
+
+function bearerOk(req: IncomingMessage, token: string): boolean {
+  const header = req.headers.authorization;
+  if (typeof header !== "string") return false;
+  return header === `Bearer ${token}`;
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text) });
+  res.end(text);
+}
+
+function listen(server: ReturnType<typeof createServer>, port: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+}
+
+function boundPort(server: ReturnType<typeof createServer>): number {
+  const address = server.address();
+  if (address && typeof address === "object") return address.port;
+  return 0;
+}
+
+function closeServer(server: ReturnType<typeof createServer>): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+}
