@@ -20,10 +20,11 @@ afterEach(async () => {
 
 describe("mcp port", () => {
   it("uses 8737 when unset and rejects a port that is not a whole number", async () => {
-    const { chosenPort, mcpPort } = await import("./server");
+    const { chosenPort, mcpPort, portOf } = await import("./server");
     expect(mcpPort(undefined)).toBe(8737);
     expect(mcpPort("8737")).toBe(8737);
     expect(mcpPort("0")).toBe(0);
+    expect(mcpPort("65535")).toBe(65535);
     expect(() => mcpPort("nope")).toThrow(/port number/);
     expect(() => mcpPort("-1")).toThrow(/port number/);
     expect(() => mcpPort("65536")).toThrow(/port number/);
@@ -32,6 +33,13 @@ describe("mcp port", () => {
     };
     expect(chosenPort(undefined, exit)).toBe(8737);
     expect(() => chosenPort("nope", exit)).toThrow("exit 1");
+    expect(portOf({ port: 4 })).toBe(4);
+    expect(() => portOf(null)).toThrow(/no port/);
+    expect(() => portOf("pipe")).toThrow(/no port/);
+    const { mcpPath } = await import("./server");
+    expect(mcpPath(undefined)).toBe(false);
+    expect(mcpPath("/mcp")).toBe(true);
+    expect(mcpPath("/nope")).toBe(false);
   });
 });
 
@@ -44,6 +52,13 @@ describe("Bookwriter MCP", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
     });
     expect(bare.status).toBe(401);
+    expect(await bare.json()).toMatchObject({ ok: false, error: { code: "unauthorized" } });
+    const missing = await fetch(`http://127.0.0.1:${mcp.port}/nope`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}`, accept: "application/json, text/event-stream" },
+    });
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toMatchObject({ ok: false, error: { code: "not_found" } });
     const client = await connect(mcp.port);
     const tools = await client.listTools();
     expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
@@ -54,6 +69,15 @@ describe("Bookwriter MCP", () => {
       "read_node",
       "search_book",
     ]);
+    const listed = Object.fromEntries(tools.tools.map((tool) => [tool.name, tool.annotations?.readOnlyHint]));
+    expect(listed.list_nodes).toBe(true);
+    expect(listed.get_place).toBe(true);
+    expect(listed.read_node).toBe(true);
+    expect(listed.search_book).toBe(true);
+    expect(listed.edit_node).not.toBe(true);
+    const gone = await tool(client, "list_nodes", { book_path: "/no/such/bookwriter-folder" });
+    expect(gone.isError).toBe(true);
+    expect(gone.text).toContain("ENOENT");
     await client.close();
   });
 

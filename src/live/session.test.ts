@@ -103,6 +103,33 @@ function hashOf(body: string, nodeHeader: Header = header): string {
   return contentHash(serializeSection(nodeHeader, body));
 }
 
+describe("live manuscript edges", () => {
+  it("pins the boundaries a mutant would move", async () => {
+    const root = "/books/trial";
+    const many = `${"a ".repeat(120)}`;
+    const section = node(root, many);
+    const { host } = hostFor({ nodes: [section], view: null, openId: null, editing: false, now: "2026-12-13T14:25:07.123Z" });
+    const hits = ok<{ hits: unknown[] }>(await answer(host, { method: "search_book", params: { query: "a" } }));
+    expect(hits.hits).toHaveLength(100);
+    const emptyMatch = ok<{ hits: Array<{ snippet: string }> }>(
+      await answer(host, { method: "search_book", params: { query: "a*", regex: true } }),
+    );
+    expect(emptyMatch.hits.length).toBeGreaterThan(0);
+    expect(await answer(host, { method: "nope" })).toMatchObject({ ok: false });
+    expect(await answer(host, null)).toMatchObject({ ok: false });
+    expect(await answer(host, { method: "", params: {} })).toMatchObject({ ok: false });
+    expect(await answer(host, { method: "list_nodes", params: [] })).toMatchObject({ ok: false });
+    expect(await answer(host, { method: "edit_node", params: { node_id: "inward" } })).toMatchObject({ ok: false });
+    expect(await answer(host, { method: "edit_node", params: { node_id: "inward", expected_hash: "x", edits: [] } })).toMatchObject({ ok: false });
+    expect(await answer(host, { method: "edit_node", params: { node_id: "inward", expected_hash: "x", edits: [null] } })).toMatchObject({ ok: false });
+    expect(await answer(host, { method: "edit_node", params: { node_id: "inward", expected_hash: "x", edits: [{ search: "a" }] } })).toMatchObject({ ok: false });
+    const archived = ok<{ file_path: string }>(
+      await answer({ ...host, fs: nodeFs(), root: (await import("node:os")).tmpdir() }, { method: "archive_node", params: { node_id: "inward", label: "!!!" } }),
+    );
+    expect(archived.file_path.endsWith(".md") || archived.file_path.includes("snapshot")).toBe(true);
+  });
+});
+
 describe("live manuscript", () => {
   it("lists the manuscript in tree order and reads the unsaved editor", async () => {
     const root = "/books/trial";
@@ -165,23 +192,46 @@ describe("live manuscript", () => {
       selection: { kind: string; at: number };
       dirty: boolean;
     }>(await answer(host, { method: "get_place" }));
-    expect(place.open).toBe(true);
-    expect(place.kind).toBe("body");
-    expect(place.node_id).toBe("inward");
-    expect(place.selection).toEqual({ kind: "caret", at: 6 });
-    expect(place.line).toBe(1);
-    expect(place.line_text).toBe("One. Two. Three.");
-    expect(place.paragraph).toBe("One. Two. Three.");
-    expect(place.before).toBe("One.");
-    expect(place.after).toBe("Three.");
-    expect(place.dirty).toBe(true);
+    expect(place).toMatchObject({
+      open: true,
+      kind: "body",
+      node_id: "inward",
+      file_path: "manuscript/010-inward.md",
+      dirty: true,
+      selection: { kind: "caret", at: 6 },
+      line: 1,
+      line_text: "One. Two. Three.",
+      paragraph: "One. Two. Three.",
+      before: "One.",
+      after: "Three.",
+    });
 
-    const reading = hostFor({ nodes: [section], view: null, openId: "inward", editing: false });
-    const idle = ok<{ kind: string; node_id: string }>(await answer(reading.host, { method: "get_place" }));
-    expect(idle.kind).toBe("reading");
-    expect(idle.node_id).toBe("inward");
+    const later = viewOf(body, 20);
+    const second = hostFor({ nodes: [section], view: later, dirty: ["inward"] });
+    const next = ok<{ paragraph: string; before: string; after: string; line: number }>(
+      await answer(second.host, { method: "get_place" }),
+    );
+    expect(next.paragraph).toBe("Next paragraph stays.");
+    expect(next.line).toBe(3);
+    expect(next.before).toBe("Three.");
+    expect(next.after).toBe("");
+
+    const boundary = viewOf(body, 5);
+    const edge = hostFor({ nodes: [section], view: boundary });
+    const atSentence = ok<{ before: string; after: string }>(await answer(edge.host, { method: "get_place" }));
+    expect(atSentence.before).toBe("One.");
+    expect(atSentence.after).toBe("Two.");
+
+    const reading = hostFor({ nodes: [section], view, openId: "inward", editing: false });
+    const idle = ok<{ open: boolean; kind: string; node_id: string; dirty: boolean; file_path: string }>(
+      await answer(reading.host, { method: "get_place" }),
+    );
+    expect(idle).toMatchObject({ open: true, kind: "reading", node_id: "inward", dirty: false, file_path: "manuscript/010-inward.md" });
+    const hidden = hostFor({ nodes: [section], view, openId: null, editing: true });
+    const notBody = ok<{ kind: string; open: boolean; dirty: boolean }>(await answer(hidden.host, { method: "get_place" }));
+    expect(notBody).toEqual({ open: true, kind: "manuscript", dirty: false });
     const book = hostFor({ nodes: [section], view: null, openId: null, editing: false });
-    expect(ok<{ kind: string }>(await answer(book.host, { method: "get_place" })).kind).toBe("manuscript");
+    expect(ok(await answer(book.host, { method: "get_place" }))).toEqual({ open: true, kind: "manuscript", dirty: false });
   });
 
   it("applies an edit as one undoable change and keeps the selection on the same words", async () => {

@@ -121,10 +121,14 @@ fn move_file(from: String, to: String) -> Result<(), String> {
     }
 }
 
+fn descend_into_book() -> bool {
+    true
+}
+
 #[tauri::command]
 fn allow_book(app: tauri::AppHandle, root: String) -> Result<(), String> {
     app.asset_protocol_scope()
-        .allow_directory(&root, true)
+        .allow_directory(&root, descend_into_book())
         .map_err(|error| error.to_string())
 }
 
@@ -138,11 +142,18 @@ fn spec_book_path() -> Option<String> {
 const USAGE: &str = include_str!("../../usage.txt");
 
 fn book_from_args() -> Result<Option<String>, String> {
-    book_from(std::env::args().skip(1))
+    book_from(after_program(std::env::args()))
 }
 
 fn help_requested() -> bool {
-    help_flag(std::env::args().skip(1))
+    help_flag(after_program(std::env::args()))
+}
+
+fn after_program<I>(args: I) -> std::iter::Skip<I::IntoIter>
+where
+    I: IntoIterator,
+{
+    args.into_iter().skip(1)
 }
 
 fn help_flag<I>(args: I) -> bool
@@ -281,7 +292,7 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while running Bookwriter")
-        .run(|app, event| on_exit(app, event));
+        .run(on_exit);
 }
 
 fn on_exit(app: &tauri::AppHandle, event: tauri::RunEvent) {
@@ -410,6 +421,11 @@ mod tests {
         assert!(book_from(["notes.md"]).is_err());
         assert!(book_from(["--", "-h"]).unwrap().is_none());
         assert!(help_flag(["--help"]));
+        assert_eq!(
+            after_program(["bookwriter", "--help"]).collect::<Vec<_>>(),
+            vec!["--help"]
+        );
+        assert!(descend_into_book());
         assert!(help_flag(["-h", "/tmp"]));
         assert!(!help_flag(["--", "--help"]));
         assert!(!help_flag([dir.to_str().unwrap()]));

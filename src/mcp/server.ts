@@ -47,7 +47,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, token: string):
     sendJson(res, 401, { ok: false, error: { code: "unauthorized", message: "Bearer token rejected." } });
     return;
   }
-  if (!req.url?.startsWith("/mcp")) {
+  if (!mcpPath(req.url)) {
     sendJson(res, 404, { ok: false, error: { code: "not_found", message: "The MCP endpoint is /mcp." } });
     return;
   }
@@ -152,6 +152,11 @@ function payload(body: ToolPayload) {
   return { content: [{ type: "text" as const, text }], isError: !body.ok };
 }
 
+export function mcpPath(url: string | undefined): boolean {
+  if (!url) return false;
+  return url.startsWith("/mcp");
+}
+
 function bearerOk(req: IncomingMessage, token: string): boolean {
   const header = req.headers.authorization;
   if (typeof header !== "string") return false;
@@ -174,10 +179,13 @@ function listen(server: ReturnType<typeof createServer>, port: number): Promise<
   });
 }
 
+export function portOf(address: string | { port: number } | null): number {
+  if (!address || typeof address !== "object") throw new Error("The MCP server has no port.");
+  return address.port;
+}
+
 function boundPort(server: ReturnType<typeof createServer>): number {
-  const address = server.address();
-  if (address && typeof address === "object") return address.port;
-  return 0;
+  return portOf(server.address());
 }
 
 function closeServer(server: ReturnType<typeof createServer>): Promise<void> {

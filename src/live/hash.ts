@@ -35,8 +35,8 @@ function pad(bytes: Uint8Array): Uint8Array {
 }
 
 function mix(view: DataView, block: number, words: Uint32Array, hash: Uint32Array): void {
-  for (let index = 0; index < 16; index += 1) words[index] = view.getUint32(block + index * 4, false);
-  for (let index = 16; index < 64; index += 1) words[index] = schedule(words, index);
+  for (let index = 0; index < 16; index += 1) storeWord(words, index, view.getUint32(block + index * 4, false));
+  for (let index = 16; index < 64; index += 1) storeWord(words, index, schedule(words, index));
   let a = hash[0];
   let b = hash[1];
   let c = hash[2];
@@ -65,6 +65,11 @@ function mix(view: DataView, block: number, words: Uint32Array, hash: Uint32Arra
   hash[5] = (hash[5] + f) >>> 0;
   hash[6] = (hash[6] + g) >>> 0;
   hash[7] = (hash[7] + h) >>> 0;
+}
+
+export function storeWord(words: Uint32Array, index: number, value: number): void {
+  if (index < 0 || index >= words.length) throw new Error("sha word");
+  words[index] = value;
 }
 
 function schedule(words: Uint32Array, index: number): number {

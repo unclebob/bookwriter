@@ -188,15 +188,11 @@ function collectHits(host: LiveHost, query: string, regex: boolean, scope: strin
   const hits: unknown[] = [];
   let failed: ToolFailure | null = null;
   walk(host.nodes, (node, ancestors) => {
-    if (searchFull(failed, hits.length) || !inScope(node, ancestors, scope)) return;
+    if (failed || !inScope(node, ancestors, scope)) return;
     failed = takeHits(host, node, query, regex, hits) ?? failed;
   });
   if (failed) return failed;
   return { ok: true, hits };
-}
-
-function searchFull(failed: ToolFailure | null, count: number): boolean {
-  return failed !== null || count >= SEARCH_CAP;
 }
 
 function takeHits(host: LiveHost, node: TreeNode, query: string, regex: boolean, hits: unknown[]): ToolFailure | null {
@@ -207,7 +203,6 @@ function takeHits(host: LiveHost, node: TreeNode, query: string, regex: boolean,
 }
 
 function pushHit(hits: unknown[], node: TreeNode, host: LiveHost, hit: { line: number; snippet: string }): void {
-  if (hits.length >= SEARCH_CAP) return;
   hits.push({
     node_id: node.header.id,
     file_path: relativePath(host.root, filePath(node)),

@@ -95,6 +95,11 @@ fn editor_reply(app: AppHandle, shared: Arc<BridgeShared>) -> Reply {
     Arc::new(move |body: &str| ask_editor(&app, &shared, body))
 }
 
+struct Queued {
+    id: u64,
+    receiver: std::sync::mpsc::Receiver<String>,
+}
+
 fn ask_editor(app: &AppHandle, shared: &BridgeShared, body: &str) -> Result<String, String> {
     let queued = queue_request(shared)?;
     finish_ask(app, shared, queued, body)
@@ -103,20 +108,18 @@ fn ask_editor(app: &AppHandle, shared: &BridgeShared, body: &str) -> Result<Stri
 fn finish_ask(
     app: &AppHandle,
     shared: &BridgeShared,
-    queued: (u64, std::sync::mpsc::Receiver<String>),
+    queued: Queued,
     body: &str,
 ) -> Result<String, String> {
-    emit_request(app, queued.0, body)?;
-    wait_for_editor(shared, queued.0, queued.1, Duration::from_secs(5))
+    emit_request(app, queued.id, body)?;
+    wait_for_editor(shared, queued.id, queued.receiver, Duration::from_secs(5))
 }
 
-fn queue_request(
-    shared: &BridgeShared,
-) -> Result<(u64, std::sync::mpsc::Receiver<String>), String> {
+fn queue_request(shared: &BridgeShared) -> Result<Queued, String> {
     let id = shared.next_id.fetch_add(1, Ordering::SeqCst);
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     pending_map(shared)?.insert(id, sender);
-    Ok((id, receiver))
+    Ok(Queued { id, receiver })
 }
 
 fn emit_request(app: &AppHandle, id: u64, body: &str) -> Result<(), String> {
@@ -313,6 +316,7 @@ fn write_temp(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir() -> PathBuf {
@@ -328,7 +332,11 @@ mod tests {
     #[test]
     fn a_reply_reaches_the_waiting_editor_request() {
         let shared = BridgeShared::default();
-        let (id, receiver) = queue_request(&shared).unwrap();
+        let queued = queue_request(&shared).unwrap();
+        let again = queue_request(&shared).unwrap();
+        assert_ne!(queued.id, again.id);
+        let id = queued.id;
+        let receiver = queued.receiver;
         deliver(&shared, id, "kept".into()).unwrap();
         assert_eq!(receiver.recv().unwrap(), "kept");
         let missing = deliver(&shared, id, "again".into()).unwrap_err();
@@ -338,9 +346,14 @@ mod tests {
     #[test]
     fn a_missed_reply_drops_the_waiting_request() {
         let shared = BridgeShared::default();
-        let (id, receiver) = queue_request(&shared).unwrap();
-        let error = wait_for_editor(&shared, id, receiver, std::time::Duration::from_millis(1))
-            .unwrap_err();
+        let queued = queue_request(&shared).unwrap();
+        let error = wait_for_editor(
+            &shared,
+            queued.id,
+            queued.receiver,
+            std::time::Duration::from_millis(1),
+        )
+        .unwrap_err();
         assert!(error.contains("did not answer"));
         assert!(shared.pending.lock().unwrap().is_empty());
     }
@@ -370,6 +383,8 @@ mod tests {
             fs::read_to_string(&place).unwrap(),
             "{\"kind\":\"manuscript\"}"
         );
+        let mode = fs::metadata(&place).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
         write_place_file(&shell, "{\"kind\":\"reading\",\"groupId\":\"naming\"}").unwrap();
         assert_eq!(
             fs::read_to_string(&place).unwrap(),
