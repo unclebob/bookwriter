@@ -102,6 +102,33 @@ A dependency points inward.[^1]
 
 The body is Pandoc Markdown. A heading in the body is a subsection, written with `#`. A footnote is `[^1]` with `[^1]: …` in the same file, or an inline `^[…]`. Labels are local to that file.
 
+## MCP server
+
+Bookwriter can share the open manuscript with a Grok Bot agent. The window publishes `.bookwriter/bridge.json` while a book is open. A Node server speaks MCP over Streamable HTTP on `127.0.0.1` and forwards each `book_path` to that book's bridge. Reads also work when the window is closed: they use the files on disk and do not create `manuscript/` or `manuscript/trash/`. `edit_node` and `archive_node` are refused until the window is open. An edit checks the content hash from `read_node`, so typing in the window is not overwritten. Cmd-Z undoes an edit that landed.
+
+```
+npm install
+BOOKWRITER_MCP_TOKEN='choose-a-long-token' BOOKWRITER_MCP_PORT=8737 npm run mcp
+```
+
+`BOOKWRITER_DEFAULT_BOOK` is optional. The endpoint is `http://127.0.0.1:8737/mcp`. Send `Authorization: Bearer <BOOKWRITER_MCP_TOKEN>` on every request.
+
+To reach that port from another machine, leave the server on localhost and put a tunnel in front of it. The token stays the access check.
+
+Cloudflare Tunnel:
+
+```
+cloudflared tunnel --url http://127.0.0.1:8737
+```
+
+Tailscale Funnel:
+
+```
+tailscale funnel 8737
+```
+
+Point the MCP client at the tunnel URL with the path `/mcp` and the same bearer token.
+
 ## Source
 
 | Path | What it is |
@@ -121,6 +148,9 @@ The body is Pandoc Markdown. A heading in the body is a subsection, written with
 | `src/ui/find.ts` | Whole-book find |
 | `src/internals/pictures.ts` | Pictures under `images/` |
 | `src-tauri/src/lib.rs` | Reads and writes the book folder |
+| `src-tauri/src/bridge.rs` | Per-book localhost bridge |
+| `src/live/session.ts` | Live editor reads and edits |
+| `src/mcp/server.ts` | MCP server for the six manuscript tools |
 
 Tests are the `*.test.ts` files next to the source, and the tests at the bottom of `src-tauri/src/lib.rs`.
 
