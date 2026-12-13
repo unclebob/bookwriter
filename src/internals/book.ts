@@ -53,45 +53,100 @@ export async function initBook(fs: Fs, root: string, title: string): Promise<voi
   await fs.writeText(joinPath(root, "book.yaml"), serializeTitle(title));
 }
 
-export async function loadBook(fs: Fs, root: string): Promise<Book> {
+export type LoadOptions = { write?: boolean };
+
+export async function loadBook(fs: Fs, root: string, options?: LoadOptions): Promise<Book> {
+  const write = writesDisk(options);
   const warnings: string[] = [];
-  let title = "";
+  const title = await readTitle(fs, root, warnings);
+  const manuscript = joinPath(root, "manuscript");
+  const entries = await manuscriptEntries(fs, root, title, manuscript, warnings, write);
+  const nodes = await loadChildren(fs, manuscript, entries, warnings);
+  const trash = await loadTrash(fs, manuscript, warnings, write);
+  if (trash) nodes.push(trash);
+  warnDuplicateIds(nodes, warnings);
+  return { root, title, nodes, warnings };
+}
+
+function writesDisk(options: LoadOptions | undefined): boolean {
+  return options?.write !== false;
+}
+
+async function readTitle(fs: Fs, root: string, warnings: string[]): Promise<string> {
   try {
-    title = parseTitle(await fs.readText(joinPath(root, "book.yaml")));
+    const title = parseTitle(await fs.readText(joinPath(root, "book.yaml")));
+    if (title) return title;
   } catch {
-    title = baseName(root);
     warnings.push("This folder has no book.yaml. A title was taken from the folder name.");
   }
-  if (!title) title = baseName(root);
-  const manuscript = joinPath(root, "manuscript");
-  let entries: DirEntry[];
+  return baseName(root);
+}
+
+async function manuscriptEntries(
+  fs: Fs,
+  root: string,
+  title: string,
+  manuscript: string,
+  warnings: string[],
+  write: boolean,
+): Promise<DirEntry[]> {
   try {
-    entries = await fs.readDir(manuscript);
+    return await fs.readDir(manuscript);
   } catch {
-    await initBook(fs, root, title);
-    entries = [];
-    warnings.push("Created an empty manuscript.");
+    return missingManuscript(fs, root, title, warnings, write);
   }
-  const nodes = await loadChildren(fs, manuscript, entries, warnings);
-  nodes.push(await loadTrash(fs, manuscript, warnings));
+}
+
+async function missingManuscript(
+  fs: Fs,
+  root: string,
+  title: string,
+  warnings: string[],
+  write: boolean,
+): Promise<DirEntry[]> {
+  if (!write) {
+    warnings.push("This folder has no manuscript.");
+    return [];
+  }
+  await initBook(fs, root, title);
+  warnings.push("Created an empty manuscript.");
+  return [];
+}
+
+function warnDuplicateIds(nodes: TreeNode[], warnings: string[]): void {
   const seen = new Set<string>();
   walk(nodes, (node) => {
     if (seen.has(node.header.id)) warnings.push(`Duplicate id "${node.header.id}".`);
     seen.add(node.header.id);
   });
-  return { root, title, nodes, warnings };
 }
 
-async function loadTrash(fs: Fs, manuscript: string, warnings: string[]): Promise<TreeNode> {
-  const dir = joinPath(manuscript, "trash");
-  await fs.mkdir(dir);
-  const index = joinPath(dir, "_index.md");
-  const header: Header = { id: TRASH_ID, title: "Trash", synopsis: "", status: "idea", role: "body" };
+async function loadTrash(fs: Fs, manuscript: string, warnings: string[], write: boolean): Promise<TreeNode | null> {
+  const index = joinPath(joinPath(manuscript, "trash"), "_index.md");
+  if (!write) return readTrash(fs, manuscript, index, warnings);
+  await fs.mkdir(joinPath(manuscript, "trash"));
   try {
     await fs.readText(index);
   } catch {
-    await fs.writeText(index, serializeSection(header, ""));
+    await fs.writeText(index, serializeSection(emptyTrashHeader(), ""));
   }
+  return finishTrash(fs, manuscript, warnings);
+}
+
+function emptyTrashHeader(): Header {
+  return { id: TRASH_ID, title: "Trash", synopsis: "", status: "idea", role: "body" };
+}
+
+async function readTrash(fs: Fs, manuscript: string, index: string, warnings: string[]): Promise<TreeNode | null> {
+  try {
+    await fs.readText(index);
+  } catch {
+    return null;
+  }
+  return finishTrash(fs, manuscript, warnings);
+}
+
+async function finishTrash(fs: Fs, manuscript: string, warnings: string[]): Promise<TreeNode> {
   const trash = await loadGroup(fs, manuscript, "trash", "", "trash", warnings);
   trash.header = { ...trash.header, id: TRASH_ID, title: "Trash" };
   return trash;
