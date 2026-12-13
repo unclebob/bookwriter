@@ -43,16 +43,12 @@ pub fn set_open_book(
 
 #[tauri::command]
 pub fn bridge_reply(state: State<'_, BookShell>, id: u64, body: String) -> Result<(), String> {
-    let shared = lock(&state)?.shared.clone();
-    let sender = shared
-        .pending
-        .lock()
-        .map_err(|_| "Book state is unavailable.".to_string())?
-        .remove(&id)
-        .ok_or_else(|| "The bridge request is no longer waiting.".to_string())?;
-    sender
-        .send(body)
-        .map_err(|_| "The bridge dropped the reply.".to_string())
+    let shared = shared_of(&state)?;
+    deliver(&shared, id, body)
+}
+
+fn shared_of(state: &BookShell) -> Result<Arc<BridgeShared>, String> {
+    Ok(lock(state)?.shared.clone())
 }
 
 pub fn attach_bridge(shell: &BookShell, root: String, reply: Reply) -> Result<(), String> {
@@ -100,13 +96,30 @@ fn editor_reply(app: AppHandle, shared: Arc<BridgeShared>) -> Reply {
 }
 
 fn ask_editor(app: &AppHandle, shared: &BridgeShared, body: &str) -> Result<String, String> {
+    let queued = queue_request(shared)?;
+    finish_ask(app, shared, queued, body)
+}
+
+fn finish_ask(
+    app: &AppHandle,
+    shared: &BridgeShared,
+    queued: (u64, std::sync::mpsc::Receiver<String>),
+    body: &str,
+) -> Result<String, String> {
+    emit_request(app, queued.0, body)?;
+    wait_for_editor(shared, queued.0, queued.1, Duration::from_secs(5))
+}
+
+fn queue_request(
+    shared: &BridgeShared,
+) -> Result<(u64, std::sync::mpsc::Receiver<String>), String> {
     let id = shared.next_id.fetch_add(1, Ordering::SeqCst);
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    shared
-        .pending
-        .lock()
-        .map_err(|_| "Book state is unavailable.".to_string())?
-        .insert(id, sender);
+    pending_map(shared)?.insert(id, sender);
+    Ok((id, receiver))
+}
+
+fn emit_request(app: &AppHandle, id: u64, body: &str) -> Result<(), String> {
     app.emit(
         "bridge-request",
         BridgeCall {
@@ -114,14 +127,42 @@ fn ask_editor(app: &AppHandle, shared: &BridgeShared, body: &str) -> Result<Stri
             body: body.to_string(),
         },
     )
-    .map_err(|error| error.to_string())?;
-    match receiver.recv_timeout(Duration::from_secs(5)) {
+    .map_err(|error| error.to_string())
+}
+
+fn wait_for_editor(
+    shared: &BridgeShared,
+    id: u64,
+    receiver: std::sync::mpsc::Receiver<String>,
+    timeout: Duration,
+) -> Result<String, String> {
+    match receiver.recv_timeout(timeout) {
         Ok(text) => Ok(text),
-        Err(_) => {
-            let _ = shared.pending.lock().map(|mut pending| pending.remove(&id));
-            Err("Bookwriter did not answer the bridge.".into())
-        }
+        Err(_) => unanswered(shared, id),
     }
+}
+
+fn unanswered(shared: &BridgeShared, id: u64) -> Result<String, String> {
+    let _ = pending_map(shared).map(|mut pending| pending.remove(&id));
+    Err("Bookwriter did not answer the bridge.".into())
+}
+
+fn deliver(shared: &BridgeShared, id: u64, body: String) -> Result<(), String> {
+    let sender = pending_map(shared)?
+        .remove(&id)
+        .ok_or_else(|| "The bridge request is no longer waiting.".to_string())?;
+    sender
+        .send(body)
+        .map_err(|_| "The bridge dropped the reply.".to_string())
+}
+
+fn pending_map(
+    shared: &BridgeShared,
+) -> Result<std::sync::MutexGuard<'_, std::collections::HashMap<u64, SyncSender<String>>>, String> {
+    shared
+        .pending
+        .lock()
+        .map_err(|_| "Book state is unavailable.".to_string())
 }
 
 #[cfg(test)]
@@ -282,6 +323,26 @@ mod tests {
         let path = std::env::temp_dir().join(format!("bookwriter-shell-{nanos}"));
         fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn a_reply_reaches_the_waiting_editor_request() {
+        let shared = BridgeShared::default();
+        let (id, receiver) = queue_request(&shared).unwrap();
+        deliver(&shared, id, "kept".into()).unwrap();
+        assert_eq!(receiver.recv().unwrap(), "kept");
+        let missing = deliver(&shared, id, "again".into()).unwrap_err();
+        assert!(missing.contains("no longer waiting"));
+    }
+
+    #[test]
+    fn a_missed_reply_drops_the_waiting_request() {
+        let shared = BridgeShared::default();
+        let (id, receiver) = queue_request(&shared).unwrap();
+        let error = wait_for_editor(&shared, id, receiver, std::time::Duration::from_millis(1))
+            .unwrap_err();
+        assert!(error.contains("did not answer"));
+        assert!(shared.pending.lock().unwrap().is_empty());
     }
 
     #[test]

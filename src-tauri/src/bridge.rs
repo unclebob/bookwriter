@@ -233,13 +233,16 @@ fn error(status: u16, code: &'static str, message: &str) -> Outgoing {
 }
 
 fn reason_for(status: u16) -> &'static str {
-    match status {
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        404 => "Not Found",
-        503 => "Service Unavailable",
-        _ => "Error",
+    if status == 400 {
+        return "Bad Request";
     }
+    if status == 401 {
+        return "Unauthorized";
+    }
+    if status == 404 {
+        return "Not Found";
+    }
+    "Service Unavailable"
 }
 
 fn write_response(writer: &mut impl Write, response: &Outgoing) -> Result<(), String> {
@@ -360,6 +363,18 @@ mod tests {
         })
     }
 
+    fn post_bytes(port: u16, bytes: &str) -> (u16, String) {
+        let mut stream = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        stream.write_all(bytes.as_bytes()).unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        let status = text.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, text)
+    }
+
     fn post(port: u16, token: Option<&str>, body: &str) -> (u16, String) {
         let mut stream = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).unwrap();
         stream
@@ -385,6 +400,20 @@ mod tests {
     fn record(root: &Path) -> BridgeRecord {
         let text = fs::read_to_string(bridge_path(root)).unwrap();
         serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn reports_a_bad_request_and_an_editor_that_is_down() {
+        let dir = temp_dir();
+        let bridge = serve(&dir, Arc::new(|_| Err("editor down".into()))).unwrap();
+        let saved = record(&dir);
+        let (status, body) = post_bytes(saved.port, "HELLO\r\n\r\n");
+        assert_eq!(status, 400);
+        assert!(body.contains("Bad Request"));
+        let (status, body) = post(saved.port, Some(&saved.token), r#"{"method":"read_node"}"#);
+        assert_eq!(status, 503);
+        assert!(body.contains("editor down"));
+        bridge.shutdown(&dir);
     }
 
     #[test]

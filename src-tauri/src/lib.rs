@@ -281,11 +281,13 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while running Bookwriter")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                close_bridge(&app.state::<BookShell>());
-            }
-        });
+        .run(|app, event| on_exit(app, event));
+}
+
+fn on_exit(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    if let tauri::RunEvent::Exit = event {
+        close_bridge(&app.state::<BookShell>());
+    }
 }
 
 #[cfg(test)]

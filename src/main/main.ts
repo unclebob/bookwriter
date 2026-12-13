@@ -52,6 +52,8 @@ import {
 import { previewClick } from "../ui/view";
 import { clampPreviewWidth, previewWidthFromPointer } from "../ui/split";
 import { listen } from "@tauri-apps/api/event";
+import { writeChange as recordEditorChange } from "../live/edit";
+import { bridgeEditorId, bridgeHost, markBridgeDirty, opensDirty, parkedStateIn, writeParkedState } from "../live/host";
 import { answer, type LiveHost } from "../live/session";
 import { allowBook, bridgeReply, clearPlace, pandocDocx, readRefresh, setOpenBook, startupBookPath, tauriFs, writePlace } from "../ui/tauriFs";
 import { dropRedo, emptyTrail, historyStep, noteVisit, redoVisit, undoVisit, type Trail } from "../ui/trail";
@@ -365,10 +367,7 @@ function replaceDocument(body: string, resetHistory: boolean): void {
 
 /** A disk reload is not an edit, and the viewport stays on the same place in the text. */
 function replaceKeptBody(body: string): void {
-  editor.dispatch({
-    changes: changedSpan(editor.state.doc.toString(), body),
-    annotations: Transaction.addToHistory.of(false),
-  });
+  recordEditorChange(editor, body, false);
 }
 
 function takeVisit(): Visit | null {
@@ -1654,7 +1653,11 @@ async function canonicalRoot(root: string): Promise<string | null> {
 
 async function openCanonical(full: string): Promise<void> {
   const pictureWarning = await pictureAccess(full);
-  const loaded = await loadBook(fs, full);
+  await installBook(await loadBook(fs, full));
+  showPictureWarning(pictureWarning);
+}
+
+async function installBook(loaded: Book): Promise<void> {
   book = loaded;
   selectedId = null;
   editingProse = false;
@@ -1663,15 +1666,22 @@ async function openCanonical(full: string): Promise<void> {
   document.title = titled(loaded.title);
   saveState.textContent = "Saved";
   await refresh(BOOK_ID, true);
-  if (!book) return;
-  holds.replaceAll(await snapshotFiles(book));
+  const open = book;
+  if (open) await finishOpen(open);
+}
+
+async function finishOpen(open: Book): Promise<void> {
+  holds.replaceAll(await snapshotFiles(open));
   preserved = null;
   await watchBridge();
-  await setOpenBook(book.root).catch((error: unknown) => showWarnings([String(error)]));
+  await setOpenBook(open.root).catch((error: unknown) => showWarnings([String(error)]));
   appliedToken = await readRefresh().catch(() => null);
   watchCompanion();
   watchSaves();
   publishPlace();
+}
+
+function showPictureWarning(pictureWarning: string): void {
   if (pictureWarning) showWarnings([...bookWarnings(), pictureWarning]);
 }
 
@@ -2024,13 +2034,10 @@ function closedBridge(): unknown {
 
 function liveHost(): LiveHost {
   rememberOpen();
-  return {
-    root: book?.root ?? "",
-    title: book?.title ?? "",
-    nodes: book?.nodes ?? [],
+  return bridgeHost(book, {
     openId: selectedNodeId(),
     editing: editing(),
-    editorId: bridgeEditorId(),
+    editorId: bridgeEditorId(editing(), selectedNodeId(), renderedOwner),
     view: editor,
     dirty: parked,
     parkedState: parkedEditorState,
@@ -2038,25 +2045,15 @@ function liveHost(): LiveHost {
     fs,
     onEdited: noteBridgeEdit,
     now: () => new Date().toISOString(),
-  };
-}
-
-function bridgeEditorId(): string | null {
-  if (editing()) return selectedNodeId();
-  return renderedOwner;
+  });
 }
 
 function parkedEditorState(id: string): EditorState | null {
-  for (const frame of visitFrames()) {
-    if (frame.id === id && frame.state) return frame.state;
-  }
-  return null;
+  return parkedStateIn(visitFrames(), id);
 }
 
 function storeParkedState(id: string, state: EditorState): void {
-  for (const frame of visitFrames()) {
-    if (frame.id === id && frame.state) frame.state = state;
-  }
+  writeParkedState(visitFrames(), id, state);
 }
 
 function visitFrames(): Visit[] {
@@ -2064,8 +2061,11 @@ function visitFrames(): Visit[] {
 }
 
 function noteBridgeEdit(id: string): void {
-  if (selectedNodeId() === id && editing()) dirty = true;
-  else parked.add(id);
+  dirty = opensDirty(markBridgeDirty(id, selectedNodeId(), editing(), parked), dirty);
+  paintBridgeEdit();
+}
+
+function paintBridgeEdit(): void {
   saveState.textContent = "Unsaved";
   renderOutline();
   drawPreview();
@@ -3485,8 +3485,7 @@ async function seekInBook(direction: "next" | "previous"): Promise<void> {
 }
 
 function showSearchPanel(): void {
-  openSearchPanel(editor);
-  wireBookFind(editor);
+  openFind();
 }
 
 async function seekValid(direction: "next" | "previous", query: SearchQuery): Promise<void> {

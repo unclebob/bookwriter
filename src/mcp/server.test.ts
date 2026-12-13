@@ -18,6 +18,23 @@ afterEach(async () => {
   }
 });
 
+describe("mcp port", () => {
+  it("uses 8737 when unset and rejects a port that is not a whole number", async () => {
+    const { chosenPort, mcpPort } = await import("./server");
+    expect(mcpPort(undefined)).toBe(8737);
+    expect(mcpPort("8737")).toBe(8737);
+    expect(mcpPort("0")).toBe(0);
+    expect(() => mcpPort("nope")).toThrow(/port number/);
+    expect(() => mcpPort("-1")).toThrow(/port number/);
+    expect(() => mcpPort("65536")).toThrow(/port number/);
+    const exit = (code: number): never => {
+      throw new Error(`exit ${code}`);
+    };
+    expect(chosenPort(undefined, exit)).toBe(8737);
+    expect(() => chosenPort("nope", exit)).toThrow("exit 1");
+  });
+});
+
 describe("Bookwriter MCP", () => {
   it("rejects a missing bearer token and lists the six tools with one", async () => {
     const mcp = await listen();
