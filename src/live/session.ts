@@ -170,13 +170,8 @@ function searchBook(host: LiveHost, params: Record<string, unknown>): ToolResult
   const query = stringField(params, "query");
   if (!query) return failure("bad_request", "search_book needs a query.");
   const scope = optionalString(params, "scope");
-  if (unknownScope(host, scope)) return missing(scope ?? "");
+  if (scope !== null && scope !== "" && findNode(host.nodes, scope) === null) return missing(scope);
   return finishSearch(collectHits(host, query, params.regex === true, scope));
-}
-
-function unknownScope(host: LiveHost, scope: string | null): boolean {
-  if (!scope) return false;
-  return findNode(host.nodes, scope) === null;
 }
 
 function finishSearch(found: { ok: true; hits: unknown[] } | ToolFailure): ToolResult {
@@ -189,7 +184,8 @@ function collectHits(host: LiveHost, query: string, regex: boolean, scope: strin
   let failed: ToolFailure | null = null;
   walk(host.nodes, (node, ancestors) => {
     if (failed || !inScope(node, ancestors, scope)) return;
-    failed = takeHits(host, node, query, regex, hits) ?? failed;
+    const taken = takeHits(host, node, query, regex, hits);
+    if (taken !== null) failed = taken;
   });
   if (failed) return failed;
   return { ok: true, hits };
@@ -237,7 +233,7 @@ async function editNode(host: LiveHost, params: Record<string, unknown>): Promis
     result: {
       node_id: id,
       hash: sectionHash(found.node.header, bodyOf(host, found.node)),
-      reason: optionalString(params, "reason") ?? "",
+      reason: statedReason(params),
     },
   };
 }
@@ -302,20 +298,25 @@ function replacePattern(body: string, edit: TextEdit): { ok: true; body: string 
 }
 
 async function review(host: LiveHost, node: TreeNode, body: string): Promise<string[]> {
-  const files = new Map<string, string>();
-  files.set(joinPath(host.root, "book.yaml"), serializeTitle(host.title));
-  walk(host.nodes, (current) => {
-    const next = current.header.id === node.header.id ? body : current.body;
-    files.set(filePath(current), serializeSection(current.header, next));
-  });
+  const files = storedBook(host);
+  files.set(filePath(node), serializeSection(node.header, body));
   const loaded = await loadBook(memoryFs(files), host.root, { write: false });
   return loaded.warnings;
 }
 
+function storedBook(host: LiveHost): Map<string, string> {
+  const files = new Map<string, string>();
+  files.set(joinPath(host.root, "book.yaml"), serializeTitle(host.title));
+  walk(host.nodes, (current) => {
+    files.set(filePath(current), serializeSection(current.header, current.body));
+  });
+  return files;
+}
+
 function commitBody(host: LiveHost, node: TreeNode, next: string): void {
-  if (editingThis(host, node) && host.view) {
-    dispatchBody(host.view, next);
-    node.body = host.view.state.doc.toString();
+  if (editingThis(host, node)) {
+    dispatchBody(host.view!, next);
+    node.body = host.view!.state.doc.toString();
   } else {
     node.body = next;
   }
@@ -360,8 +361,9 @@ async function snapshotText(host: LiveHost, node: TreeNode): Promise<string> {
 
 function usesLive(host: LiveHost, node: TreeNode): boolean {
   if (host.dirty.has(node.header.id)) return true;
-  if (host.parkedState(node.header.id)) return true;
-  return editingThis(host, node) && bodyOf(host, node) !== node.body;
+  if (host.parkedState(node.header.id) !== null) return true;
+  if (!editingThis(host, node)) return false;
+  return bodyOf(host, node) !== node.body;
 }
 
 async function writeSnapshot(host: LiveHost, node: TreeNode, label: string, text: string, hash: string): Promise<string> {
@@ -409,7 +411,7 @@ async function exists(fs: Fs, path: string): Promise<boolean> {
 }
 
 function bodyOf(host: LiveHost, node: TreeNode): string {
-  if (editingThis(host, node) && host.view) return host.view.state.doc.toString();
+  if (editingThis(host, node)) return host.view!.state.doc.toString();
   const parked = host.parkedState(node.header.id);
   if (parked) return parked.doc.toString();
   return node.body;
@@ -455,7 +457,7 @@ function lineAt(body: string, head: number): Line {
 function paragraphAt(body: string, head: number): string {
   const capped = Math.max(0, Math.min(head, body.length));
   let start = 0;
-  for (let index = 0; index < body.length; index += 1) {
+  for (let index = 0; index !== body.length; index += 1) {
     const next = blankLine(body, index);
     if (next === null) continue;
     if (capped <= index) return body.slice(start, index);
@@ -468,7 +470,7 @@ function paragraphAt(body: string, head: number): string {
 function blankLine(body: string, index: number): number | null {
   if (body[index] !== "\n") return null;
   let cursor = index + 1;
-  while (cursor < body.length && (body[cursor] === " " || body[cursor] === "\t")) cursor += 1;
+  while (cursor !== body.length && (body[cursor] === " " || body[cursor] === "\t")) cursor += 1;
   if (body[cursor] !== "\n") return null;
   return cursor + 1;
 }
@@ -480,19 +482,20 @@ function sentencesAround(body: string, head: number): { before: string; after: s
   const capped = Math.max(0, Math.min(head, body.length));
   const index = spans.findIndex((span) => capped < span.end);
   const at = index === -1 ? spans.length : index;
-  const inside = at < spans.length && capped > spans[at].start && capped < spans[at].end;
+  const inside = at < spans.length && capped > spans[at].start;
   if (inside) return { before: spanText(spans[at - 1]), after: spanText(spans[at + 1]) };
   return { before: spanText(spans[at - 1]), after: spanText(spans[at]) };
 }
 
 function spanText(span: Span | undefined): string {
-  return span?.text ?? "";
+  if (span === undefined) return "";
+  return span.text;
 }
 
 function sentenceSpans(body: string): Span[] {
   const spans: Span[] = [];
   let start = 0;
-  for (let index = 0; index < body.length; index += 1) {
+  for (let index = 0; index !== body.length; index += 1) {
     if (!endsSentence(body[index])) continue;
     const end = skipSpace(body, index + 1);
     pushSpan(spans, body, start, end);
@@ -509,7 +512,7 @@ function endsSentence(char: string | undefined): boolean {
 
 function skipSpace(body: string, index: number): number {
   let cursor = index;
-  while (cursor < body.length && (body[cursor] === " " || body[cursor] === "\n")) cursor += 1;
+  while (cursor !== body.length && (body[cursor] === " " || body[cursor] === "\n")) cursor += 1;
   return cursor;
 }
 
@@ -539,7 +542,7 @@ function literalRanges(body: string, query: string): { ok: true; ranges: Array<{
     const index = body.indexOf(query, from);
     if (index < 0) break;
     ranges.push({ from: index });
-    from = index + Math.max(query.length, 1);
+    from = index + query.length;
   }
   return { ok: true, ranges };
 }
@@ -579,6 +582,12 @@ function stringField(params: Record<string, unknown>, key: string): string | nul
 function optionalString(params: Record<string, unknown>, key: string): string | null {
   if (params[key] === undefined) return null;
   return stringField(params, key);
+}
+
+function statedReason(params: Record<string, unknown>): string {
+  const reason = optionalString(params, "reason");
+  if (reason === null) return "";
+  return reason;
 }
 
 function missing(id: string): ToolFailure {
