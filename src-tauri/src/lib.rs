@@ -5,9 +5,12 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use tauri::Manager;
 
+mod bridge;
 mod shell;
 
-use shell::{clear_place, read_refresh, set_open_book, write_place, BookShell};
+use shell::{
+    bridge_reply, clear_place, close_bridge, read_refresh, set_open_book, write_place, BookShell,
+};
 
 #[derive(Serialize)]
 struct DirItem {
@@ -271,13 +274,18 @@ pub fn run() {
             startup_book_path,
             pandoc_docx,
             set_open_book,
+            bridge_reply,
             read_refresh,
             write_place,
             clear_place
         ])
         .build(tauri::generate_context!())
         .expect("error while running Bookwriter")
-        .run(|_app, _event| {});
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                close_bridge(&app.state::<BookShell>());
+            }
+        });
 }
 
 #[cfg(test)]

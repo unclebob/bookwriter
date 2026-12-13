@@ -1664,7 +1664,7 @@ async function openCanonical(full: string): Promise<void> {
   if (!book) return;
   holds.replaceAll(await snapshotFiles(book));
   preserved = null;
-  await setOpenBook(book.root);
+  await setOpenBook(book.root).catch((error: unknown) => showWarnings([String(error)]));
   appliedToken = await readRefresh().catch(() => null);
   watchCompanion();
   watchSaves();
