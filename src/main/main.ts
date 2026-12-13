@@ -51,7 +51,9 @@ import {
 } from "../ui/renderedEdit";
 import { previewClick } from "../ui/view";
 import { clampPreviewWidth, previewWidthFromPointer } from "../ui/split";
-import { allowBook, clearPlace, pandocDocx, readRefresh, setOpenBook, startupBookPath, tauriFs, writePlace } from "../ui/tauriFs";
+import { listen } from "@tauri-apps/api/event";
+import { answer, type LiveHost } from "../live/session";
+import { allowBook, bridgeReply, clearPlace, pandocDocx, readRefresh, setOpenBook, startupBookPath, tauriFs, writePlace } from "../ui/tauriFs";
 import { dropRedo, emptyTrail, historyStep, noteVisit, redoVisit, undoVisit, type Trail } from "../ui/trail";
 
 const fs = tauriFs;
@@ -1664,6 +1666,7 @@ async function openCanonical(full: string): Promise<void> {
   if (!book) return;
   holds.replaceAll(await snapshotFiles(book));
   preserved = null;
+  await watchBridge();
   await setOpenBook(book.root).catch((error: unknown) => showWarnings([String(error)]));
   appliedToken = await readRefresh().catch(() => null);
   watchCompanion();
@@ -1990,6 +1993,85 @@ async function snapshotFiles(current: Book): Promise<Map<string, HeldFile>> {
     if (bytes !== null) files.set(node.header.id, { path, bytes });
   }
   return files;
+}
+
+let bridgeListening = false;
+
+async function watchBridge(): Promise<void> {
+  if (bridgeListening) return;
+  bridgeListening = true;
+  await listen<{ id: number; body: string }>("bridge-request", (event) => {
+    void answerBridge(event.payload.id, event.payload.body);
+  });
+}
+
+async function answerBridge(id: number, body: string): Promise<void> {
+  const result = book ? await safeBridgeAnswer(body) : closedBridge();
+  await bridgeReply(id, JSON.stringify(result)).catch(() => undefined);
+}
+
+async function safeBridgeAnswer(body: string): Promise<unknown> {
+  try {
+    return await answer(liveHost(), JSON.parse(body) as unknown);
+  } catch (error) {
+    return { ok: false, error: { code: "bad_request", message: String(error) } };
+  }
+}
+
+function closedBridge(): unknown {
+  return { ok: false, error: { code: "closed", message: "Bookwriter does not have a book open." } };
+}
+
+function liveHost(): LiveHost {
+  rememberOpen();
+  return {
+    root: book?.root ?? "",
+    title: book?.title ?? "",
+    nodes: book?.nodes ?? [],
+    openId: selectedNodeId(),
+    editing: editing(),
+    editorId: bridgeEditorId(),
+    view: editor,
+    dirty: parked,
+    parkedState: parkedEditorState,
+    setParkedState: storeParkedState,
+    fs,
+    onEdited: noteBridgeEdit,
+    now: () => new Date().toISOString(),
+  };
+}
+
+function bridgeEditorId(): string | null {
+  if (editing()) return selectedNodeId();
+  return renderedOwner;
+}
+
+function parkedEditorState(id: string): EditorState | null {
+  for (const frame of visitFrames()) {
+    if (frame.id === id && frame.state) return frame.state;
+  }
+  return null;
+}
+
+function storeParkedState(id: string, state: EditorState): void {
+  for (const frame of visitFrames()) {
+    if (frame.id === id && frame.state) frame.state = state;
+  }
+}
+
+function visitFrames(): Visit[] {
+  return [...trail.undo, ...trail.redo];
+}
+
+function noteBridgeEdit(id: string): void {
+  if (selectedNodeId() === id && editing()) dirty = true;
+  else parked.add(id);
+  saveState.textContent = "Unsaved";
+  renderOutline();
+  drawPreview();
+  drawReading();
+  paintWordCount();
+  publishPlace();
 }
 
 function watchCompanion(): void {

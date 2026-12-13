@@ -31,6 +31,10 @@ export function setOpenBook(root: string): Promise<void> {
   return invoke("set_open_book", { root });
 }
 
+export function bridgeReply(id: number, body: string): Promise<void> {
+  return invoke("bridge_reply", { id, body });
+}
+
 export function readRefresh(): Promise<string | null> {
   return invoke("read_refresh");
 }

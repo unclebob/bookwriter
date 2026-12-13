@@ -262,6 +262,31 @@ describe("live manuscript", () => {
     expect(view.state.doc.toString()).toBe("Parked sentence.");
   });
 
+  it("updates a parked copy when the open editor is edited too", async () => {
+    const body = "alpha beta gamma";
+    const view = viewOf(body, 6, 10);
+    const parked = new Map<string, EditorState>();
+    parked.set("inward", EditorState.create({ doc: body, extensions: [history()] }));
+    const section = node("/books/trial", body);
+    const { host } = hostFor({ nodes: [section], view, parked });
+    ok(
+      await answer(host, {
+        method: "edit_node",
+        params: { node_id: "inward", expected_hash: hashOf(body), body: "a beta gamma" },
+      }),
+    );
+    expect(view.state.doc.toString()).toBe("a beta gamma");
+    expect(view.state.sliceDoc(view.state.selection.main.anchor, view.state.selection.main.head)).toBe("beta");
+    expect(parked.get("inward")?.doc.toString()).toBe("a beta gamma");
+    expect(undo(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe(body);
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const parkedView = new EditorView({ parent, state: parked.get("inward") });
+    expect(undo(parkedView)).toBe(true);
+    expect(parkedView.state.doc.toString()).toBe(body);
+  });
+
   it("edits a closed section that has no editor state", async () => {
     const section = node("/books/trial", "Closed text.");
     const { host } = hostFor({ nodes: [section], view: null, openId: null, editing: false });

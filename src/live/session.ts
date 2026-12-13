@@ -30,6 +30,8 @@ export type LiveHost = {
   nodes: TreeNode[];
   openId: string | null;
   editing: boolean;
+  /** The node whose body is in `view`, even when the reading view is what's on screen. */
+  editorId?: string | null;
   view: EditorView | null;
   dirty: Set<string>;
   parkedState(id: string): EditorState | null;
@@ -299,11 +301,16 @@ function commitBody(host: LiveHost, node: TreeNode, next: string): void {
     dispatchBody(host.view, next);
     node.body = host.view.state.doc.toString();
   } else {
-    const parked = host.parkedState(node.header.id);
-    if (parked) host.setParkedState(node.header.id, replaceBody(parked, next));
     node.body = next;
   }
+  refreshParked(host, node);
   host.dirty.add(node.header.id);
+}
+
+function refreshParked(host: LiveHost, node: TreeNode): void {
+  const parked = host.parkedState(node.header.id);
+  if (!parked || parked === host.view?.state) return;
+  host.setParkedState(node.header.id, replaceBody(parked, node.body));
 }
 
 function dispatchBody(view: EditorView, next: string): void {
@@ -399,6 +406,8 @@ function bodyOf(host: LiveHost, node: TreeNode): string {
 }
 
 function editingThis(host: LiveHost, node: TreeNode): boolean {
+  if (!host.view) return false;
+  if (host.editorId != null) return host.editorId === node.header.id;
   return host.editing && host.openId === node.header.id;
 }
 
