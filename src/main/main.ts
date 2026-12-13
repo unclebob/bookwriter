@@ -3153,6 +3153,17 @@ function closePalette(): void {
   palette.hidden = true;
 }
 
+function togglePalette(): void {
+  if (palette.hidden) openPalette();
+  else closePalette();
+}
+
+function paletteBackdrop(event: PointerEvent): void {
+  if (event.target !== palette) return;
+  event.preventDefault();
+  closePalette();
+}
+
 function openReminder(): void {
   reminderRows.replaceChildren();
   for (const command of COMMANDS) appendReminderRow(command);
@@ -3731,7 +3742,7 @@ document.querySelector("#btn-preview")!.addEventListener("click", () => {
   else drawPreview();
 });
 paintViewToggle();
-document.querySelector("#btn-palette")!.addEventListener("click", openPalette);
+document.querySelector("#btn-palette")!.addEventListener("click", togglePalette);
 document.querySelector("#reminder-close")!.addEventListener("click", () => {
   reminder.hidden = true;
 });
@@ -4510,8 +4521,9 @@ paletteInput.addEventListener("keydown", (event) => {
     closePalette();
     if (command) runCommand(command.id);
     event.preventDefault();
-  } else if (event.key === "Escape") closePalette();
+  }
 });
+palette.addEventListener("pointerdown", paletteBackdrop);
 
 function findShortcut(event: KeyboardEvent): boolean {
   if (event.defaultPrevented || event.altKey || !metaOrCtrl(event)) return false;
@@ -4536,13 +4548,13 @@ document.addEventListener("keydown", (event) => {
   const meta = event.metaKey || event.ctrlKey;
   if (meta && event.key.toLowerCase() === "k") {
     event.preventDefault();
-    if (palette.hidden) openPalette();
-    else closePalette();
+    togglePalette();
   } else if (meta && event.key.toLowerCase() === "s") {
     event.preventDefault();
     dirty = true;
     void flush();
   } else if (event.key === "Escape") {
+    closePalette();
     if (!event.defaultPrevented) dismissFind(editor);
     reminder.hidden = true;
     closeContextMenu();

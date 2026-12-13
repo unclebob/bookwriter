@@ -158,7 +158,7 @@ The preview is a view of the buffer. Typing in the preview writes into that buff
 
 A command inserts the characters for one construct. The writer recalls the name. The command recalls the syntax. The command writes into the buffer at the cursor and does not rebuild the section. Existing text is left as it stands, including existing footnote numbers.
 
-The menu and the command palette list these twelve commands. The palette finds a command by its name, so "foot" reaches Footnote and "pic" reaches Picture.
+The menu and the command palette list these twelve commands. The palette finds a command by its name, so "foot" reaches Footnote and "pic" reaches Picture. Escape closes the palette, and so does a click on the dimmed page around it.
 
 | Command | What it inserts |
 |---|---|
