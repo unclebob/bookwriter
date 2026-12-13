@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -115,7 +115,7 @@ describe("closed and broken bridges", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     const port = address && typeof address === "object" ? address.port : 0;
-    const root = await mkdtemp(join(tmpdir(), "bookwriter-bridge-500-"));
+    const root = await realpath(await mkdtemp(join(tmpdir(), "bookwriter-bridge-500-")));
     await mkdir(join(root, "manuscript"), { recursive: true });
     await mkdir(join(root, ".bookwriter"));
     await writeFile(join(root, "book.yaml"), "title: Down\n");

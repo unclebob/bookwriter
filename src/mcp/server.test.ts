@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, writeFile, access } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, writeFile, access } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -240,7 +240,7 @@ async function tool(client: Client, name: string, args: Record<string, unknown>)
 }
 
 async function book(title: string): Promise<{ root: string }> {
-  const root = await mkdtemp(join(tmpdir(), "bookwriter-mcp-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "bookwriter-mcp-")));
   await writeFile(join(root, "book.yaml"), `title: ${title}\n`);
   const manuscript = join(root, "manuscript");
   const { mkdir } = await import("node:fs/promises");
