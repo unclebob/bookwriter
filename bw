@@ -16,47 +16,7 @@ function help_wanted {
 source=${0:A}
 ROOT=${source:h}
 usage=$ROOT/usage.txt
-
-# macOS shows a raw binary in Cmd-Tab as a green "exec" tile. The icon comes from the app bundle around the binary.
-function install_app {
-  local bin=$1 app=$2
-  mkdir -p $app/Contents/MacOS $app/Contents/Resources
-  cp -f $ROOT/src-tauri/icons/icon.icns $app/Contents/Resources/icon.icns
-  cp -f $bin $app/Contents/MacOS/bookwriter
-  cat > $app/Contents/Info.plist <<'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key>
-  <string>English</string>
-  <key>CFBundleDisplayName</key>
-  <string>Bookwriter</string>
-  <key>CFBundleExecutable</key>
-  <string>bookwriter</string>
-  <key>CFBundleIconFile</key>
-  <string>icon.icns</string>
-  <key>CFBundleIdentifier</key>
-  <string>com.bookwriter.app</string>
-  <key>CFBundleInfoDictionaryVersion</key>
-  <string>6.0</string>
-  <key>CFBundleName</key>
-  <string>Bookwriter</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
-  <key>CFBundleVersion</key>
-  <string>0.1.0</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>10.13</string>
-  <key>NSHighResolutionCapable</key>
-  <true/>
-</dict>
-</plist>
-EOF
-  plutil -lint $app/Contents/Info.plist >/dev/null
-}
+source "$ROOT/scripts/bwlib.zsh"
 
 if help_wanted "$@"; then
   cat "$usage"
@@ -67,17 +27,14 @@ if [[ $# -ne 1 ]]; then
   cat "$usage" >&2
   exit 64
 fi
-if [[ ! -d $1 ]]; then
+if [[ ! -d "$1" ]]; then
   print -u2 "bw: not a directory: $1"
   exit 1
 fi
 
-BOOK=$(cd -- $1 && pwd)
-cd $ROOT
-npm run build
-export CARGO_TARGET_DIR=$ROOT/src-tauri/target-bw
-cargo build --manifest-path src-tauri/Cargo.toml --features custom-protocol
-bin=$CARGO_TARGET_DIR/debug/bookwriter
-app=$CARGO_TARGET_DIR/debug/Bookwriter.app
-install_app $bin $app
-exec $app/Contents/MacOS/bookwriter $BOOK
+BOOK=$(cd -- "$1" && pwd)
+# macOS shows a raw binary in Cmd-Tab as a green "exec" tile. The icon comes from the app bundle around the binary.
+# The executable path is a file so the build log can stay on the terminal.
+bw_prepare "$ROOT" || exit $?
+exe=$(<"$ROOT/src-tauri/target-bw/debug/.bw-exe")
+exec "$exe" "$BOOK"
