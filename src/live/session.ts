@@ -1,4 +1,4 @@
-import { Transaction, type EditorState } from "@codemirror/state";
+import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { TRASH_ID, loadBook, type Fs } from "../internals/book";
 import {
@@ -14,7 +14,7 @@ import {
 } from "../internals/model";
 import { joinPath } from "../internals/path";
 import { bodyPlace } from "../internals/place";
-import { changedSpan } from "../ui/commands";
+import { replaceState, writeChange } from "./edit";
 import { contentHash } from "./hash";
 import { memoryFs } from "./memory";
 
@@ -170,29 +170,50 @@ function searchBook(host: LiveHost, params: Record<string, unknown>): ToolResult
   const query = stringField(params, "query");
   if (!query) return failure("bad_request", "search_book needs a query.");
   const scope = optionalString(params, "scope");
-  const regex = params.regex === true;
-  if (scope && !findNode(host.nodes, scope)) return missing(scope);
+  if (unknownScope(host, scope)) return missing(scope ?? "");
+  return finishSearch(collectHits(host, query, params.regex === true, scope));
+}
+
+function unknownScope(host: LiveHost, scope: string | null): boolean {
+  if (!scope) return false;
+  return findNode(host.nodes, scope) === null;
+}
+
+function finishSearch(found: { ok: true; hits: unknown[] } | ToolFailure): ToolResult {
+  if (!found.ok) return found;
+  return { ok: true, result: { hits: found.hits } };
+}
+
+function collectHits(host: LiveHost, query: string, regex: boolean, scope: string | null): { ok: true; hits: unknown[] } | ToolFailure {
   const hits: unknown[] = [];
-  let failed: ToolResult | null = null;
+  let failed: ToolFailure | null = null;
   walk(host.nodes, (node, ancestors) => {
-    if (failed || hits.length >= SEARCH_CAP || !inScope(node, ancestors, scope)) return;
-    const found = matchesIn(bodyOf(host, node), query, regex);
-    if (!found.ok) {
-      failed = found;
-      return;
-    }
-    for (const hit of found.hits) {
-      if (hits.length >= SEARCH_CAP) break;
-      hits.push({
-        node_id: node.header.id,
-        file_path: relativePath(host.root, filePath(node)),
-        line: hit.line,
-        snippet: hit.snippet,
-      });
-    }
+    if (searchFull(failed, hits.length) || !inScope(node, ancestors, scope)) return;
+    failed = takeHits(host, node, query, regex, hits) ?? failed;
   });
   if (failed) return failed;
-  return { ok: true, result: { hits } };
+  return { ok: true, hits };
+}
+
+function searchFull(failed: ToolFailure | null, count: number): boolean {
+  return failed !== null || count >= SEARCH_CAP;
+}
+
+function takeHits(host: LiveHost, node: TreeNode, query: string, regex: boolean, hits: unknown[]): ToolFailure | null {
+  const found = matchesIn(bodyOf(host, node), query, regex);
+  if (!found.ok) return found;
+  for (const hit of found.hits) pushHit(hits, node, host, hit);
+  return null;
+}
+
+function pushHit(hits: unknown[], node: TreeNode, host: LiveHost, hit: { line: number; snippet: string }): void {
+  if (hits.length >= SEARCH_CAP) return;
+  hits.push({
+    node_id: node.header.id,
+    file_path: relativePath(host.root, filePath(node)),
+    line: hit.line,
+    snippet: hit.snippet,
+  });
 }
 
 function inScope(node: TreeNode, ancestors: TreeNode[], scope: string | null): boolean {
@@ -314,17 +335,11 @@ function refreshParked(host: LiveHost, node: TreeNode): void {
 }
 
 function dispatchBody(view: EditorView, next: string): void {
-  view.dispatch({
-    changes: changedSpan(view.state.doc.toString(), next),
-    annotations: Transaction.addToHistory.of(true),
-  });
+  writeChange(view, next, true);
 }
 
 function replaceBody(state: EditorState, next: string): EditorState {
-  return state.update({
-    changes: changedSpan(state.doc.toString(), next),
-    annotations: Transaction.addToHistory.of(true),
-  }).state;
+  return replaceState(state, next);
 }
 
 async function archiveNode(host: LiveHost, params: Record<string, unknown>): Promise<ToolResult> {
@@ -476,8 +491,7 @@ function sentencesAround(body: string, head: number): { before: string; after: s
 }
 
 function spanText(span: Span | undefined): string {
-  if (!span) return "";
-  return span.text;
+  return span?.text ?? "";
 }
 
 function sentenceSpans(body: string): Span[] {

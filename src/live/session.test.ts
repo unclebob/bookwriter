@@ -210,6 +210,64 @@ describe("live manuscript", () => {
     expect(view.state.doc.toString().startsWith("Z")).toBe(true);
   });
 
+  it("applies a regular-expression edit and rejects a pattern that does not match", async () => {
+    const body = "alpha beta gamma";
+    const section = node("/books/trial", body);
+    const { host } = hostFor({ nodes: [section], view: null, openId: null, editing: false });
+    ok(
+      await answer(host, {
+        method: "edit_node",
+        params: {
+          node_id: "inward",
+          expected_hash: hashOf(body),
+          edits: [{ search: "b.ta", replace: "verse", regex: true }],
+        },
+      }),
+    );
+    expect(section.body).toBe("alpha verse gamma");
+    const bad = await answer(host, {
+      method: "edit_node",
+      params: {
+        node_id: "inward",
+        expected_hash: hashOf(section.body),
+        edits: [{ search: "(", replace: "x", regex: true }],
+      },
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.error.message).toContain("regular expression");
+    const missed = await answer(host, {
+      method: "edit_node",
+      params: {
+        node_id: "inward",
+        expected_hash: hashOf(section.body),
+        edits: [{ search: "missing", replace: "x", regex: true }],
+      },
+    });
+    expect(missed.ok).toBe(false);
+    const empty = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "inward", expected_hash: hashOf(section.body), edits: [{ search: "", replace: "x" }] },
+    });
+    expect(empty.ok).toBe(false);
+    const both = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "inward", expected_hash: hashOf(section.body), body: "x", edits: [] },
+    });
+    expect(both.ok).toBe(false);
+    const neither = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "inward", expected_hash: hashOf(section.body) },
+    });
+    expect(neither.ok).toBe(false);
+    const absent = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "missing", expected_hash: "abc", body: "x" },
+    });
+    expect(absent.ok).toBe(false);
+    if (!absent.ok) expect(absent.error.code).toBe("not_found");
+    expect(section.body).toBe("alpha verse gamma");
+  });
+
   it("rejects a stale hash and leaves the keystrokes in the editor", async () => {
     const body = "alpha beta gamma";
     const view = viewOf(body, 6);
@@ -348,6 +406,12 @@ describe("live manuscript", () => {
       await answer(host, { method: "search_book", params: { query: "hidden", scope: "gone" } }),
     );
     expect(scoped.hits).toHaveLength(1);
+    const missingScope = await answer(host, { method: "search_book", params: { query: "two", scope: "nope" } });
+    expect(missingScope.ok).toBe(false);
+    const emptyQuery = await answer(host, { method: "search_book", params: { query: "" } });
+    expect(emptyQuery.ok).toBe(false);
+    const badRegex = await answer(host, { method: "search_book", params: { query: "(", regex: true } });
+    expect(badRegex.ok).toBe(false);
   });
 
   it("archives the live buffer when the section is dirty and the disk copy when it is not", async () => {

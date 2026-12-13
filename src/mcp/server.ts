@@ -11,6 +11,26 @@ export type McpEndpoint = {
 
 const bookPath = z.string().optional().describe("Book folder. Defaults to BOOKWRITER_DEFAULT_BOOK.");
 
+export function mcpPort(value: string | undefined): number {
+  if (!value) return 8737;
+  const port = Number(value);
+  if (!wholePort(port)) throw new Error("BOOKWRITER_MCP_PORT must be a port number.");
+  return port;
+}
+
+export function chosenPort(value: string | undefined, exit: (code: number) => never = process.exit): number {
+  try {
+    return mcpPort(value);
+  } catch (error) {
+    console.error(String(error));
+    return exit(1);
+  }
+}
+
+function wholePort(port: number): boolean {
+  return Number.isInteger(port) && port >= 0 && port <= 65535;
+}
+
 export async function startMcp(options: { token: string; port: number }): Promise<McpEndpoint> {
   const http = createServer((req, res) => {
     void handle(req, res, options.token);
