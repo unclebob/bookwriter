@@ -73,10 +73,8 @@ pub fn close_bridge(shell: &BookShell) {
         let root = state.root.clone();
         state.bridge.take().map(|bridge| (bridge, root))
     });
-    if let Some((bridge, root)) = taken {
-        if let Some(root) = root {
-            bridge.shutdown(&root);
-        }
+    if let Some((bridge, Some(root))) = taken {
+        bridge.shutdown(&root);
     }
 }
 
@@ -126,6 +124,7 @@ fn ask_editor(app: &AppHandle, shared: &BridgeShared, body: &str) -> Result<Stri
     }
 }
 
+#[cfg(test)]
 pub fn open_book(shell: &BookShell, root: String) -> Result<(), String> {
     let path = canonical_directory(Path::new(&root))?;
     lock(shell)?.root = Some(path);
@@ -254,8 +253,8 @@ fn private_mode(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        return fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|error| error.to_string());
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())
     }
     #[cfg(not(unix))]
     {
