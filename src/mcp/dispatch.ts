@@ -60,13 +60,17 @@ async function readDisk(root: string, name: string, args: Record<string, unknown
   return answer(diskHost(book), { method: name, params: toolParams(args) });
 }
 
+export function closedEditing(): boolean {
+  return false;
+}
+
 function diskHost(book: Book): LiveHost {
   return {
     root: book.root,
     title: book.title,
     nodes: book.nodes,
     openId: null,
-    editing: false,
+    editing: closedEditing(),
     view: null,
     dirty: new Set(),
     parkedState: () => null,
@@ -116,7 +120,7 @@ async function readRecord(path: string): Promise<BridgeRecord | null> {
   }
 }
 
-function parseRecord(text: string): BridgeRecord | null {
+export function parseRecord(text: string): BridgeRecord | null {
   try {
     const value = JSON.parse(text) as Partial<BridgeRecord>;
     if (!value || typeof value.port !== "number" || typeof value.token !== "string") return null;
@@ -127,7 +131,7 @@ function parseRecord(text: string): BridgeRecord | null {
   }
 }
 
-function pidAlive(pid: number): boolean {
+export function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -141,7 +145,8 @@ async function ping(record: BridgeRecord): Promise<boolean> {
     const response = await postRpc(record, { method: "ping" }, 1000);
     if (!response.ok) return false;
     const body = (await response.json()) as { result?: { pong?: boolean } };
-    return body.result?.pong === true;
+    if (!body.result) return false;
+    return body.result.pong === true;
   } catch {
     return false;
   }
@@ -153,7 +158,7 @@ function toolParams(args: Record<string, unknown>): Record<string, unknown> {
   return params;
 }
 
-function optionalString(value: unknown): string | null {
+export function optionalString(value: unknown): string | null {
   if (typeof value !== "string" || !value) return null;
   return value;
 }
