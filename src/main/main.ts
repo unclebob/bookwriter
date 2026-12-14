@@ -53,7 +53,10 @@ import { previewClick } from "../ui/view";
 import { clampPreviewWidth, previewWidthFromPointer } from "../ui/split";
 import { listen } from "@tauri-apps/api/event";
 import { writeChange as recordEditorChange } from "../live/edit";
+import { headerHistory } from "../live/headerHistory";
+import { headerIsOpen, placeHeader } from "../live/placeHeader";
 import { bridgeEditorId, bridgeHost, markBridgeDirty, opensDirty, parkedStateIn, writeParkedState } from "../live/host";
+import { reflectHeader } from "../ui/headerPaint";
 import { answer, type LiveHost } from "../live/session";
 import { allowBook, bridgeReply, clearPlace, pandocDocx, readRefresh, setOpenBook, startupBookPath, tauriFs, writePlace } from "../ui/tauriFs";
 import { dropRedo, emptyTrail, historyStep, noteVisit, redoVisit, undoVisit, type Trail } from "../ui/trail";
@@ -191,6 +194,7 @@ function finishBookSearch(command: Command, view: EditorView): boolean {
 
 const editorExtensions = [
   history(),
+  headerHistory(restoreLandedHeader),
   search({ top: true }),
   panels({ topContainer: findBar }),
   keymap.of([
@@ -1389,14 +1393,11 @@ function fillInspector(): void {
 }
 
 function fillInspectorFields(node: TreeNode): void {
-  fieldTitle.value = node.header.title;
-  fieldSynopsis.value = node.header.synopsis;
-  fieldStatus.value = node.header.status;
-  fieldRole.value = node.header.role;
-  fieldId.textContent = node.header.id;
   const trash = isTrash(node);
+  reflectHeader(document, node.header, effectiveUnit(node), outlineTitle(node));
+  fieldId.textContent = node.header.id;
   setInspectorDisabled(trash);
-  setUnitChecks(effectiveUnit(node), trash);
+  for (const input of unitInputs) input.disabled = trash;
   setGroupButtons(node, trash);
 }
 
@@ -1405,15 +1406,6 @@ function setInspectorDisabled(trash: boolean): void {
   fieldSynopsis.disabled = trash;
   fieldStatus.disabled = trash;
   fieldRole.disabled = trash;
-}
-
-function setUnitChecks(unit: Unit, trash: boolean): void {
-  for (const input of unitInputs) setUnitInput(input, unit, trash);
-}
-
-function setUnitInput(input: HTMLInputElement, unit: Unit, trash: boolean): void {
-  input.checked = input.value === unit;
-  input.disabled = trash;
 }
 
 function setGroupButtons(node: TreeNode, trash: boolean): void {
@@ -2061,8 +2053,21 @@ function visitFrames(): Visit[] {
 }
 
 function noteBridgeEdit(id: string): void {
+  trail = dropRedo(trail);
+  showEdited(id);
+}
+
+function restoreLandedHeader(id: string, header: Header): void {
+  placeHeader(book ? book.nodes : [], id, header);
+  showEdited(id);
+}
+
+function showEdited(id: string): void {
   dirty = opensDirty(markBridgeDirty(id, selectedNodeId(), editing(), parked), dirty);
   paintBridgeEdit();
+  const current = selected();
+  if (!current || !headerIsOpen(current.node.header.id, id)) return;
+  fillInspectorFields(current.node);
 }
 
 function paintBridgeEdit(): void {
