@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { history, undo } from "@codemirror/commands";
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { history, redo, undo } from "@codemirror/commands";
+import { EditorSelection, EditorState, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import type { Fs } from "../internals/book";
 import { serializeSection, type Header, type TreeNode } from "../internals/model";
 import { nodeFs } from "../nodeFs";
 import { contentHash } from "./hash";
+import { headerHistory } from "./headerHistory";
 import { answer, type LiveHost, type ToolResult } from "./session";
 
 const header: Header = {
@@ -34,15 +35,21 @@ function node(root: string, body: string, id = "inward", prefix = "010"): TreeNo
   };
 }
 
-function viewOf(doc: string, anchor: number, head = anchor): EditorView {
+function viewOf(
+  doc: string,
+  anchor: number,
+  head = anchor,
+  onHeader?: (id: string, header: Header) => void,
+): EditorView {
   const parent = document.createElement("div");
   document.body.appendChild(parent);
+  const extensions = onHeader ? [history(), headerHistory(onHeader)] : [history()];
   return new EditorView({
     parent,
     state: EditorState.create({
       doc,
       selection: EditorSelection.range(anchor, head),
-      extensions: [history()],
+      extensions,
     }),
   });
 }
@@ -216,6 +223,7 @@ describe("live manuscript edges", () => {
     expect(messageOf(await answer(host, { method: "archive_node", params: { label: "keep" } }))).toContain("node_id");
     expect(messageOf(await answer(host, { method: "archive_node", params: { node_id: "inward" } }))).toContain("label");
     expect(messageOf(await answer(host, { method: "archive_node", params: { node_id: "inward", label: "   " } }))).toContain("label");
+    expect(messageOf(await answer(host, { method: "nope", params: {} }))).toContain("Unknown method");
   });
 
   it("archives the parked buffer, a clean editor, and a second copy", async () => {
@@ -693,5 +701,421 @@ describe("live manuscript", () => {
       await answer(clean.host, { method: "archive_node", params: { node_id: "inward", label: "disk" } }),
     );
     expect(await readFile(join(root, stored.file_path), "utf8")).toBe(disk);
+  });
+
+  it("replaces every non-overlapping match when replace_all is set, and only the first otherwise", async () => {
+    const body = "a a a";
+    const section = node("/books/trial", body);
+    const { host } = hostFor({ nodes: [section], view: null, openId: null, editing: false });
+    const missed = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "inward", expected_hash: hashOf(body), edits: [{ search: "z", replace: "q", replace_all: true }] },
+    });
+    expect(messageOf(missed)).toBe(
+      messageOf(
+        await answer(host, {
+          method: "edit_node",
+          params: { node_id: "inward", expected_hash: hashOf(body), edits: [{ search: "z", replace: "q" }] },
+        }),
+      ),
+    );
+    expect(messageOf(missed)).toContain("No match for z.");
+    expect(section.body).toBe(body);
+    const badFlag = await answer(host, {
+      method: "edit_node",
+      params: {
+        node_id: "inward",
+        expected_hash: hashOf(body),
+        edits: [{ search: "a", replace: "b", replace_all: "yes" }],
+      },
+    });
+    expect(messageOf(badFlag)).toContain("replace_all");
+    expect(section.body).toBe(body);
+
+    ok(
+      await answer(host, {
+        method: "edit_node",
+        params: {
+          node_id: "inward",
+          expected_hash: hashOf(body),
+          edits: [{ search: "a", replace: "b", replace_all: false }],
+        },
+      }),
+    );
+    expect(section.body).toBe("b a a");
+    ok(
+      await answer(host, {
+        method: "edit_node",
+        params: {
+          node_id: "inward",
+          expected_hash: hashOf(section.body),
+          edits: [
+            { search: "a", replace: "b", replace_all: true },
+            { search: "b", replace: "c" },
+          ],
+        },
+      }),
+    );
+    expect(section.body).toBe("c b b");
+
+    const overlap = node("/books/trial", "aaa");
+    const again = hostFor({ nodes: [overlap], view: null, openId: null, editing: false });
+    ok(
+      await answer(again.host, {
+        method: "edit_node",
+        params: {
+          node_id: "inward",
+          expected_hash: hashOf("aaa"),
+          edits: [{ search: "aa", replace: "b", replace_all: true }],
+        },
+      }),
+    );
+    expect(overlap.body).toBe("ba");
+    const literal = node("/books/trial", "a(b");
+    const plain = hostFor({ nodes: [literal], view: null, openId: null, editing: false });
+    ok(
+      await answer(plain.host, {
+        method: "edit_node",
+        params: { node_id: "inward", expected_hash: hashOf("a(b"), edits: [{ search: "(", replace: "$&" }] },
+      }),
+    );
+    expect(literal.body).toBe("a$&b");
+    const patterned = node("/books/trial", "beta bit");
+    const regex = hostFor({ nodes: [patterned], view: null, openId: null, editing: false });
+    ok(
+      await answer(regex.host, {
+        method: "edit_node",
+        params: {
+          node_id: "inward",
+          expected_hash: hashOf("beta bit"),
+          edits: [{ search: "b.t", replace: "X", regex: true, replace_all: true }],
+        },
+      }),
+    );
+    expect(patterned.body).toBe("Xa X");
+    const firstOnly = node("/books/trial", "beta bit");
+    const once = hostFor({ nodes: [firstOnly], view: null, openId: null, editing: false });
+    ok(
+      await answer(once.host, {
+        method: "edit_node",
+        params: {
+          node_id: "inward",
+          expected_hash: hashOf("beta bit"),
+          edits: [{ search: "b.t", replace: "X", regex: true }],
+        },
+      }),
+    );
+    expect(firstOnly.body).toBe("Xa bit");
+    const prefixed = node("/books/trial", "zab");
+    const prefixHost = hostFor({ nodes: [prefixed], view: null, openId: null, editing: false });
+    ok(
+      await answer(prefixHost.host, {
+        method: "edit_node",
+        params: {
+          node_id: "inward",
+          expected_hash: hashOf("zab"),
+          edits: [{ search: "a", replace: "Q", regex: true, replace_all: true }],
+        },
+      }),
+    );
+    expect(prefixed.body).toBe("zQb");
+    const regexMiss = node("/books/trial", "ab");
+    const regexMissHost = hostFor({ nodes: [regexMiss], view: null, openId: null, editing: false });
+    const noRegex = await answer(regexMissHost.host, {
+      method: "edit_node",
+      params: {
+        node_id: "inward",
+        expected_hash: hashOf("ab"),
+        edits: [{ search: "missing", replace: "x", regex: true, replace_all: true }],
+      },
+    });
+    expect(messageOf(noRegex)).toBe("No match for missing.");
+    expect(regexMiss.body).toBe("ab");
+    const zeros = node("/books/trial", "ab");
+    const empty = hostFor({ nodes: [zeros], view: null, openId: null, editing: false });
+    ok(
+      await answer(empty.host, {
+        method: "edit_node",
+        params: {
+          node_id: "inward",
+          expected_hash: hashOf("ab"),
+          edits: [{ search: "a*", replace: "X", regex: true, replace_all: true }],
+        },
+      }),
+    );
+    expect(zeros.body).toBe("XXbX");
+    const stopped = node("/books/trial", "a a");
+    const partial = hostFor({ nodes: [stopped], view: null, openId: null, editing: false });
+    const halted = await answer(partial.host, {
+      method: "edit_node",
+      params: {
+        node_id: "inward",
+        expected_hash: hashOf("a a"),
+        edits: [
+          { search: "a", replace: "b", replace_all: true },
+          { search: "missing", replace: "x" },
+        ],
+      },
+    });
+    expect(halted.ok).toBe(false);
+    expect(stopped.body).toBe("a a");
+  });
+
+  it("changes named frontmatter fields, keeps the hash in step with read_node, and undoes as one edit", async () => {
+    const body = "alpha beta";
+    const section = node("/books/trial", body);
+    let restores = 0;
+    const view = viewOf(body, 6, 10, (id, next) => {
+      expect(id).toBe("inward");
+      restores += 1;
+      section.header = next;
+    });
+    const { host, edited } = hostFor({ nodes: [section], view });
+    view.dispatch({ changes: { from: 0, insert: "Q" } });
+    expect(undo(view)).toBe(true);
+    expect(restores).toBe(0);
+    expect(view.state.doc.toString()).toBe(body);
+    const read = ok<{ hash: string; header: Header; body: string }>(
+      await answer(host, { method: "read_node", params: { node_id: "inward" } }),
+    );
+    expect(read.hash).toBe(hashOf(body));
+    const changed = ok<{ hash: string }>(
+      await answer(host, {
+        method: "edit_node",
+        params: {
+          node_id: "inward",
+          expected_hash: read.hash,
+          frontmatter: { synopsis: "Next: one" },
+        },
+      }),
+    );
+    expect(section.header.synopsis).toBe("Next: one");
+    expect(section.header.title).toBe("Inward");
+    expect(section.header.status).toBe("draft");
+    expect(section.header.unit).toBe("text");
+    expect(section.body).toBe(body);
+    expect(view.state.doc.toString()).toBe(body);
+    expect(view.state.sliceDoc(6, 10)).toBe("beta");
+    expect(changed.hash).toBe(hashOf(body, section.header));
+    expect(changed.hash).not.toBe(read.hash);
+    expect(edited).toEqual(["inward"]);
+    expect(restores).toBe(0);
+    const listed = ok<{ nodes: Array<{ title: string }> }>(await answer(host, { method: "list_nodes" }));
+    expect(listed.nodes[0].title).toBe("Inward");
+    expect(undo(view)).toBe(true);
+    expect(restores).toBe(1);
+    expect(section.header.synopsis).toBe("Dependencies point inward.");
+    expect(view.state.selection.main.anchor).toBe(6);
+    expect(redo(view)).toBe(true);
+    expect(restores).toBe(2);
+    expect(section.header.synopsis).toBe("Next: one");
+
+    view.dispatch({ changes: { from: 0, insert: "Z" } });
+    expect(undo(view)).toBe(true);
+    expect(restores).toBe(2);
+    expect(section.header.synopsis).toBe("Next: one");
+    expect(undo(view)).toBe(true);
+    expect(restores).toBe(3);
+    expect(section.header.synopsis).toBe("Dependencies point inward.");
+    expect(redo(view)).toBe(true);
+
+    const both = ok<{ hash: string }>(
+      await answer(host, {
+        method: "edit_node",
+        params: {
+          node_id: "inward",
+          expected_hash: hashOf(body, section.header),
+          frontmatter: { title: "Inward still", status: "done", role: "front", unit: "chapter" },
+          edits: [{ search: "alpha", replace: "a" }],
+        },
+      }),
+    );
+    expect(section.header.title).toBe("Inward still");
+    expect(section.header.status).toBe("done");
+    expect(section.header.role).toBe("front");
+    expect(section.header.unit).toBe("chapter");
+    expect(section.header.synopsis).toBe("Next: one");
+    expect(view.state.doc.toString()).toBe("a beta");
+    expect(both.hash).toBe(hashOf("a beta", section.header));
+    const beforeUndo = restores;
+    expect(undo(view)).toBe(true);
+    expect(restores).toBe(beforeUndo + 1);
+    expect(section.header.title).toBe("Inward");
+    expect(section.header.status).toBe("draft");
+    expect(section.header.role).toBe("body");
+    expect(section.header.unit).toBe("text");
+    expect(section.header.synopsis).toBe("Next: one");
+    expect(view.state.doc.toString()).toBe(body);
+  });
+
+  it("keeps unrelated frontmatter lines and refuses a field the section does not edit", async () => {
+    const body = "Body.\n";
+    const section = node("/books/trial", body);
+    section.header = { id: "inward", title: "A: B", synopsis: "Keep.", status: "draft", role: "body", break: true };
+    const { host } = hostFor({ nodes: [section], view: null, openId: null, editing: false });
+    const before = serializeSection(section.header, body).split("\n");
+    const read = ok<{ hash: string }>(await answer(host, { method: "read_node", params: { node_id: "inward" } }));
+    ok(
+      await answer(host, {
+        method: "edit_node",
+        params: { node_id: "inward", expected_hash: read.hash, frontmatter: { synopsis: "Next: one" } },
+      }),
+    );
+    const after = serializeSection(section.header, body).split("\n");
+    const changed = before.map((line, index) => (line === after[index] ? -1 : index)).filter((index) => index >= 0);
+    expect(changed).toEqual([3]);
+    expect(after[3]).toBe('synopsis: "Next: one"');
+    expect(section.header.break).toBe(true);
+    expect(section.header.title).toBe("A: B");
+
+    const stale = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "inward", expected_hash: read.hash, frontmatter: { title: "Nope" } },
+    });
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) expect(stale.error.hash).toBe(hashOf(body, section.header));
+    expect(section.header.title).toBe("A: B");
+
+    const id = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "inward", expected_hash: hashOf(body, section.header), frontmatter: { id: "other" } },
+    });
+    expect(messageOf(id)).toContain("id");
+    const unknown = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "inward", expected_hash: hashOf(body, section.header), frontmatter: { break: "false" } },
+    });
+    expect(messageOf(unknown)).toContain("break");
+    const status = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "inward", expected_hash: hashOf(body, section.header), frontmatter: { status: "published" } },
+    });
+    expect(messageOf(status)).toContain("Status");
+    const role = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "inward", expected_hash: hashOf(body, section.header), frontmatter: { role: "side" } },
+    });
+    expect(role.ok).toBe(false);
+    if (!role.ok) {
+      expect(role.error.code).toBe("bad_request");
+      expect(role.error.message).toBe('Role "side" is not front or body.');
+    }
+    const back = ok<{ hash: string }>(
+      await answer(host, {
+        method: "edit_node",
+        params: { node_id: "inward", expected_hash: hashOf(body, section.header), frontmatter: { role: "body" } },
+      }),
+    );
+    expect(section.header.role).toBe("body");
+    expect(back.hash).toBe(hashOf(body, section.header));
+    const unit = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "inward", expected_hash: hashOf(body, section.header), frontmatter: { unit: "maybe" } },
+    });
+    expect(messageOf(unit)).toContain("Unit");
+    const missing = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "inward", expected_hash: hashOf(body, section.header), frontmatter: null },
+    });
+    expect(messageOf(missing)).toContain("map");
+    const list = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "inward", expected_hash: hashOf(body, section.header), frontmatter: ["synopsis"] },
+    });
+    expect(messageOf(list)).toContain("map");
+    const empty = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "inward", expected_hash: hashOf(body, section.header), frontmatter: {} },
+    });
+    expect(messageOf(empty)).toContain("field");
+    const none = await answer(host, {
+      method: "edit_node",
+      params: { node_id: "inward", expected_hash: hashOf(body, section.header), body: "x", frontmatter: { synopsis: 1 } },
+    });
+    expect(none.ok).toBe(false);
+    expect(section.body).toBe(body);
+    expect(section.header.synopsis).toBe("Next: one");
+  });
+
+  it("undoes a frontmatter edit stored on a section that is not on screen", async () => {
+    const section = node("/books/trial", "Parked sentence.");
+    const parked = new Map<string, EditorState>();
+    parked.set(
+      "inward",
+      EditorState.create({
+        doc: "Parked sentence.",
+        extensions: [history(), headerHistory((_id, next) => {
+          section.header = next;
+        })],
+      }),
+    );
+    const { host } = hostFor({ nodes: [section], view: null, openId: null, editing: false, parked });
+    ok(
+      await answer(host, {
+        method: "edit_node",
+        params: {
+          node_id: "inward",
+          expected_hash: hashOf("Parked sentence."),
+          frontmatter: { synopsis: "Held." },
+        },
+      }),
+    );
+    expect(section.header.synopsis).toBe("Held.");
+    expect(host.dirty.has("inward")).toBe(true);
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const view = new EditorView({ parent, state: parked.get("inward")! });
+    expect(undo(view)).toBe(true);
+    expect(section.header.synopsis).toBe("Dependencies point inward.");
+    expect(view.state.doc.toString()).toBe("Parked sentence.");
+  });
+
+  it("leaves the section alone when frontmatter names the values it already has", async () => {
+    const body = "alpha beta";
+    const section = node("/books/trial", body);
+    const { host, edited } = hostFor({ nodes: [section], view: null, openId: null, editing: false });
+    const read = ok<{ hash: string }>(await answer(host, { method: "read_node", params: { node_id: "inward" } }));
+    const same = ok<{ hash: string }>(
+      await answer(host, {
+        method: "edit_node",
+        params: {
+          node_id: "inward",
+          expected_hash: read.hash,
+          frontmatter: { synopsis: section.header.synopsis, title: section.header.title },
+        },
+      }),
+    );
+    expect(same.hash).toBe(read.hash);
+    expect(edited).toEqual([]);
+    expect(host.dirty.has("inward")).toBe(false);
+    expect(section.header.synopsis).toBe("Dependencies point inward.");
+  });
+
+  it("keeps a frontmatter undo across a keystroke that is not history, and archives when the file is missing", async () => {
+    const body = "alpha beta";
+    const section = node("/books/trial", body);
+    const view = viewOf(body, 0, 0, (_id, next) => {
+      section.header = next;
+    });
+    const { host } = hostFor({ nodes: [section], view });
+    ok(
+      await answer(host, {
+        method: "edit_node",
+        params: { node_id: "inward", expected_hash: hashOf(body), frontmatter: { synopsis: "Held." } },
+      }),
+    );
+    view.dispatch({ changes: { from: 0, insert: "Z" }, annotations: Transaction.addToHistory.of(false) });
+    expect(undo(view)).toBe(true);
+    expect(section.header.synopsis).toBe("Dependencies point inward.");
+    expect(view.state.doc.toString()).toBe("Zalpha beta");
+
+    const root = await mkdtemp(join(tmpdir(), "bookwriter-missing-"));
+    const missing = node(root, "Memory.\n");
+    const fs = nodeFs();
+    const closed = hostFor({ root, nodes: [missing], view: null, openId: null, editing: false, fs });
+    const archived = ok<{ file_path: string }>(
+      await answer(closed.host, { method: "archive_node", params: { node_id: "inward", label: "fallback" } }),
+    );
+    expect(await readFile(join(root, archived.file_path), "utf8")).toContain("Memory.");
   });
 });
