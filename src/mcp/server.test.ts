@@ -75,6 +75,14 @@ describe("Bookwriter MCP", () => {
     expect(listed.read_node).toBe(true);
     expect(listed.search_book).toBe(true);
     expect(listed.edit_node).not.toBe(true);
+    const editTool = tools.tools.find((tool) => tool.name === "edit_node");
+    expect(editTool?.description ?? "").toContain("frontmatter");
+    expect(editTool?.description ?? "").toContain("replace_all");
+    const schema = JSON.stringify(editTool?.inputSchema);
+    expect(schema).toContain("replace_all");
+    expect(schema).toContain("synopsis");
+    const readTool = tools.tools.find((tool) => tool.name === "read_node");
+    expect(readTool?.description ?? "").toContain("frontmatter");
     const gone = await tool(client, "list_nodes", { book_path: "/no/such/bookwriter-folder" });
     expect(gone.isError).toBe(true);
     expect(gone.text).toContain("ENOENT");
@@ -156,6 +164,13 @@ describe("Bookwriter MCP", () => {
       const edit = await tool(client, "edit_node", { node_id: "inward", expected_hash: read.hash as string, body: "Changed.\n" });
       expect(edit.isError).toBe(true);
       expect(edit.text).toContain("closed");
+      const front = await tool(client, "edit_node", {
+        node_id: "inward",
+        expected_hash: read.hash as string,
+        frontmatter: { synopsis: "Nope" },
+      });
+      expect(front.isError).toBe(true);
+      expect(front.text).toContain("closed");
       const archive = await tool(client, "archive_node", { node_id: "inward", label: "nope" });
       expect(archive.isError).toBe(true);
       expect(archive.text).toContain("archive_node is refused");

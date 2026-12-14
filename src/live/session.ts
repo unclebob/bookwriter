@@ -15,13 +15,19 @@ import {
 import { joinPath } from "../internals/path";
 import { bodyPlace } from "../internals/place";
 import { replaceState, writeChange } from "./edit";
+import { applyFrontmatter, copyHeader, sameHeader } from "./frontmatter";
 import { contentHash } from "./hash";
+import { replaceHeader, type HeaderSnapshot } from "./headerHistory";
 import { memoryFs } from "./memory";
+import { parseEdit, replaceEdit, type TextEdit } from "./replace";
 
 /**
  * The live manuscript is the open book plus the editor buffers.
  * A section's hash is the SHA-256 of its canonical frontmatter and body.
+ * read_node returns that hash. edit_node sends it back as expected_hash.
  * An edit lands only when that hash is still the one the caller read.
+ * A frontmatter map changes named fields and leaves the rest, so their canonical lines stay.
+ * A text edit replaces the first match unless replace_all is set.
  */
 
 export type LiveHost = {
@@ -51,8 +57,6 @@ export type ToolSuccess = { ok: true; result: unknown };
 export type ToolResult = ToolSuccess | ToolFailure;
 
 type Request = { method: string; params: Record<string, unknown> };
-
-type TextEdit = { search: string; replace: string; regex: boolean };
 
 const SEARCH_CAP = 100;
 
@@ -212,94 +216,125 @@ function inScope(node: TreeNode, ancestors: TreeNode[], scope: string | null): b
   return listed(node, ancestors);
 }
 
+type ReadyEdit = {
+  ok: true;
+  node: TreeNode;
+  expected: string;
+  header: Header;
+  body: string;
+  reason: string;
+};
+
 async function editNode(host: LiveHost, params: Record<string, unknown>): Promise<ToolResult> {
+  const ready = prepareEdit(host, params);
+  if (!ready.ok) return ready;
+  const warnings = await review(host, ready.node, ready.header, ready.body);
+  const latest = sectionHash(ready.node.header, bodyOf(host, ready.node));
+  if (latest !== ready.expected) return conflict(latest);
+  if (warnings.length > 0) return invalid(warnings);
+  return landEdit(host, ready);
+}
+
+function prepareEdit(host: LiveHost, params: Record<string, unknown>): ReadyEdit | ToolFailure {
   const id = stringField(params, "node_id");
   const expected = stringField(params, "expected_hash");
   if (!id || !expected) return failure("bad_request", "edit_node needs a node_id and an expected_hash.");
   const found = findNode(host.nodes, id);
   if (!found) return missing(id);
-  const replacement = replacementBody(bodyOf(host, found.node), params);
-  if (!replacement.ok) return replacement;
+  const planned = planChange(found.node.header, bodyOf(host, found.node), params);
+  if (!planned.ok) return planned;
   const current = sectionHash(found.node.header, bodyOf(host, found.node));
   if (current !== expected) return conflict(current);
-  const warnings = await review(host, found.node, replacement.body);
-  const latest = sectionHash(found.node.header, bodyOf(host, found.node));
-  if (latest !== expected) return conflict(latest);
-  if (warnings.length > 0) return invalid(warnings);
-  commitBody(host, found.node, replacement.body);
-  host.onEdited(id);
+  return {
+    ok: true,
+    node: found.node,
+    expected,
+    header: planned.header,
+    body: planned.body,
+    reason: statedReason(params),
+  };
+}
+
+function landEdit(host: LiveHost, ready: ReadyEdit): ToolResult {
+  if (commitChange(host, ready.node, ready.header, ready.body)) host.onEdited(ready.node.header.id);
   return {
     ok: true,
     result: {
-      node_id: id,
-      hash: sectionHash(found.node.header, bodyOf(host, found.node)),
-      reason: statedReason(params),
+      node_id: ready.node.header.id,
+      hash: sectionHash(ready.node.header, bodyOf(host, ready.node)),
+      reason: ready.reason,
     },
   };
 }
 
-function replacementBody(body: string, params: Record<string, unknown>): { ok: true; body: string } | ToolFailure {
-  const hasBody = typeof params.body === "string";
-  const hasEdits = params.edits !== undefined;
-  if (hasBody === hasEdits) return failure("bad_request", "edit_node takes a body or a list of edits.");
-  if (hasBody) return { ok: true, body: params.body as string };
-  return applyEdits(body, params.edits);
+function planChange(
+  header: Header,
+  body: string,
+  params: Record<string, unknown>,
+): { ok: true; header: Header; body: string } | ToolFailure {
+  const shape = editShape(params);
+  if (!shape.ok) return shape;
+  const front = shapedHeader(header, params.frontmatter, shape.front);
+  if (!front.ok) return front;
+  if (shape.body) return { ok: true, header: front.header, body: params.body as string };
+  if (!shape.edits) return { ok: true, header: front.header, body };
+  return editedBody(front.header, body, params.edits);
+}
+
+function editShape(
+  params: Record<string, unknown>,
+): { ok: true; body: boolean; edits: boolean; front: boolean } | ToolFailure {
+  const body = typeof params.body === "string";
+  const edits = params.edits !== undefined;
+  const front = params.frontmatter !== undefined;
+  if (body && edits) return failure("bad_request", "edit_node takes a body or a list of edits.");
+  if (!body && !edits && !front) return failure("bad_request", "edit_node takes a body, a list of edits, or frontmatter.");
+  return { ok: true, body, edits, front };
+}
+
+function shapedHeader(header: Header, raw: unknown, present: boolean): { ok: true; header: Header } | ToolFailure {
+  if (!present) return { ok: true, header };
+  const applied = applyFrontmatter(header, raw);
+  if (!applied.ok) return failure("bad_request", applied.message);
+  return applied;
+}
+
+function editedBody(header: Header, body: string, raw: unknown): { ok: true; header: Header; body: string } | ToolFailure {
+  const edited = applyEdits(body, raw);
+  if (!edited.ok) return edited;
+  return { ok: true, header, body: edited.body };
 }
 
 function applyEdits(body: string, raw: unknown): { ok: true; body: string } | ToolFailure {
-  const edits = parseEdits(raw);
-  if (!edits.ok) return edits;
+  const edits = parseEditList(raw);
+  if (!edits.ok) return failure("bad_request", edits.message);
+  return runEdits(body, edits.edits);
+}
+
+function parseEditList(raw: unknown): { ok: true; edits: TextEdit[] } | { ok: false; message: string } {
+  if (!Array.isArray(raw) || raw.length === 0) return { ok: false, message: "edits must be a non-empty list." };
+  const edits: TextEdit[] = [];
+  for (const item of raw) {
+    const parsed = parseEdit(item);
+    if (!parsed.ok) return parsed;
+    edits.push(parsed.edit);
+  }
+  return { ok: true, edits };
+}
+
+function runEdits(body: string, edits: TextEdit[]): { ok: true; body: string } | ToolFailure {
   let next = body;
-  for (const edit of edits.edits) {
-    const replaced = replaceOnce(next, edit);
-    if (!replaced.ok) return replaced;
+  for (const edit of edits) {
+    const replaced = replaceEdit(next, edit);
+    if (!replaced.ok) return failure("bad_request", replaced.message);
     next = replaced.body;
   }
   return { ok: true, body: next };
 }
 
-function parseEdits(raw: unknown): { ok: true; edits: TextEdit[] } | ToolFailure {
-  if (!Array.isArray(raw) || raw.length === 0) return failure("bad_request", "edits must be a non-empty list.");
-  const edits: TextEdit[] = [];
-  for (const item of raw) {
-    const edit = oneEdit(item);
-    if (!edit) return failure("bad_request", "Each edit needs a search string and a replace string.");
-    edits.push(edit);
-  }
-  return { ok: true, edits };
-}
-
-function oneEdit(item: unknown): TextEdit | null {
-  if (!item || typeof item !== "object") return null;
-  const record = item as Record<string, unknown>;
-  if (typeof record.search !== "string" || typeof record.replace !== "string") return null;
-  return { search: record.search, replace: record.replace, regex: record.regex === true };
-}
-
-function replaceOnce(body: string, edit: TextEdit): { ok: true; body: string } | ToolFailure {
-  if (!edit.search) return failure("bad_request", "An edit needs text to find.");
-  if (edit.regex) return replacePattern(body, edit);
-  const index = body.indexOf(edit.search);
-  if (index < 0) return failure("bad_request", `No match for ${edit.search}.`);
-  return { ok: true, body: body.slice(0, index) + edit.replace + body.slice(index + edit.search.length) };
-}
-
-function replacePattern(body: string, edit: TextEdit): { ok: true; body: string } | ToolFailure {
-  let pattern: RegExp;
-  try {
-    pattern = new RegExp(edit.search);
-  } catch (error) {
-    return failure("bad_request", `The pattern is not a regular expression. ${String(error)}`);
-  }
-  const found = pattern.exec(body);
-  if (!found) return failure("bad_request", `No match for ${edit.search}.`);
-  const index = found.index;
-  return { ok: true, body: body.slice(0, index) + edit.replace + body.slice(index + found[0].length) };
-}
-
-async function review(host: LiveHost, node: TreeNode, body: string): Promise<string[]> {
+async function review(host: LiveHost, node: TreeNode, header: Header, body: string): Promise<string[]> {
   const files = storedBook(host);
-  files.set(filePath(node), serializeSection(node.header, body));
+  files.set(filePath(node), serializeSection(header, body));
   const loaded = await loadBook(memoryFs(files), host.root, { write: false });
   return loaded.warnings;
 }
@@ -313,29 +348,44 @@ function storedBook(host: LiveHost): Map<string, string> {
   return files;
 }
 
-function commitBody(host: LiveHost, node: TreeNode, next: string): void {
-  if (editingThis(host, node)) {
-    dispatchBody(host.view!, next);
-    node.body = host.view!.state.doc.toString();
-  } else {
-    node.body = next;
-  }
-  refreshParked(host, node);
+function commitChange(host: LiveHost, node: TreeNode, header: Header, body: string): boolean {
+  const snapshot = headerSnapshot(node, header);
+  if (!snapshot && body === bodyOf(host, node)) return false;
+  writeNode(host, node, body, snapshot);
+  if (snapshot) node.header = copyHeader(snapshot.after);
+  refreshParked(host, node, snapshot);
   host.dirty.add(node.header.id);
+  return true;
 }
 
-function refreshParked(host: LiveHost, node: TreeNode): void {
+function headerSnapshot(node: TreeNode, header: Header): HeaderSnapshot | null {
+  const before = copyHeader(node.header);
+  const after = copyHeader(header);
+  if (sameHeader(before, after)) return null;
+  return { id: node.header.id, before, after };
+}
+
+function writeNode(host: LiveHost, node: TreeNode, body: string, snapshot: HeaderSnapshot | null): void {
+  if (!editingThis(host, node)) {
+    node.body = body;
+    return;
+  }
+  dispatchBody(host.view!, body, snapshot);
+  node.body = host.view!.state.doc.toString();
+}
+
+function refreshParked(host: LiveHost, node: TreeNode, snapshot: HeaderSnapshot | null): void {
   const parked = host.parkedState(node.header.id);
   if (!parked || parked === host.view?.state) return;
-  host.setParkedState(node.header.id, replaceBody(parked, node.body));
+  host.setParkedState(node.header.id, replaceBody(parked, node.body, snapshot));
 }
 
-function dispatchBody(view: EditorView, next: string): void {
-  writeChange(view, next, true);
+function dispatchBody(view: EditorView, next: string, snapshot: HeaderSnapshot | null): void {
+  writeChange(view, next, true, snapshot ? replaceHeader.of(snapshot) : undefined);
 }
 
-function replaceBody(state: EditorState, next: string): EditorState {
-  return replaceState(state, next);
+function replaceBody(state: EditorState, next: string, snapshot: HeaderSnapshot | null): EditorState {
+  return replaceState(state, next, snapshot ? replaceHeader.of(snapshot) : undefined);
 }
 
 async function archiveNode(host: LiveHost, params: Record<string, unknown>): Promise<ToolResult> {

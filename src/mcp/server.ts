@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
+import { STATUSES, UNITS } from "../internals/model";
 import { runTool, type ToolPayload } from "./dispatch";
 
 export type McpEndpoint = {
@@ -90,7 +91,8 @@ function registerReads(server: McpServer): void {
   server.registerTool(
     "read_node",
     {
-      description: "Frontmatter, body, and the content hash of one node. The hash covers the canonical section text. Unsaved editor text is included when Bookwriter is open.",
+      description:
+        "Frontmatter, body, and the content hash of one node. The hash is the SHA-256 of the canonical frontmatter and body, and it is the expected_hash edit_node checks. Unsaved editor text is included when Bookwriter is open.",
       inputSchema: { node_id: z.string(), book_path: bookPath },
       annotations: { readOnlyHint: true },
     },
@@ -117,12 +119,34 @@ function registerWrites(server: McpServer): void {
     "edit_node",
     {
       description:
-        "Replace a node body, or apply search-and-replace edits, when expected_hash still matches. Refused when Bookwriter is closed. A conflict returns the current hash and does not change the text. Cmd-Z in Bookwriter undoes a landed edit.",
+        "Change a section when expected_hash still matches the hash read_node returned. That hash is the SHA-256 of the canonical frontmatter and body. Pass body, a list of edits, or frontmatter; frontmatter may accompany a body or edits. frontmatter changes only the named fields (title, synopsis, status, role, unit) and leaves every other field, including its canonical text. id cannot be changed. Each edit replaces the first match unless replace_all is true, which replaces every non-overlapping match. A search that matches nothing is an error either way. Refused when Bookwriter is closed. A conflict returns the current hash and does not change the section. Cmd-Z in Bookwriter undoes a landed edit, including a frontmatter change.",
       inputSchema: {
         node_id: z.string(),
-        expected_hash: z.string(),
+        expected_hash: z.string().describe("The hash read_node returned. It covers the canonical frontmatter and body."),
         body: z.string().optional(),
-        edits: z.array(z.object({ search: z.string(), replace: z.string(), regex: z.boolean().optional() })).optional(),
+        edits: z
+          .array(
+            z.object({
+              search: z.string(),
+              replace: z.string(),
+              regex: z.boolean().optional().describe("Treat search as a regular expression."),
+              replace_all: z
+                .boolean()
+                .optional()
+                .describe("Replace every non-overlapping match. Defaults to false, which replaces the first match only."),
+            }),
+          )
+          .optional(),
+        frontmatter: z
+          .strictObject({
+            title: z.string().optional().describe("Section title."),
+            synopsis: z.string().optional().describe("Outline synopsis."),
+            status: z.enum(STATUSES).optional().describe("idea, draft, revise, or done."),
+            role: z.enum(["front", "body"]).optional().describe("front matter or body."),
+            unit: z.enum(UNITS).optional().describe("part, chapter, section, or text."),
+          })
+          .optional()
+          .describe("Fields to change. Omitted fields stay, including their canonical text. id cannot be changed."),
         reason: z.string().optional(),
         book_path: bookPath,
       },
