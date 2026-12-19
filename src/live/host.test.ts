@@ -1,7 +1,20 @@
 import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import type { TreeNode } from "../internals/model";
-import { bridgeEditorId, bridgeHost, markBridgeDirty, opensDirty, parkedStateIn, writeParkedState, type ParkedFrame } from "./host";
+import {
+  bridgeEditorId,
+  bridgeHost,
+  markBridgeDirty,
+  opensDirty,
+  parkedStateIn,
+  parkedToWrite,
+  readingUnchanged,
+  saveReport,
+  unsavedIds,
+  writeParkedState,
+  namedOpen,
+  type ParkedFrame,
+} from "./host";
 
 const node = {
   kind: "section",
@@ -54,6 +67,28 @@ describe("bridge host", () => {
     expect(bridgeEditorId(true, "inward", "other")).toBe("inward");
     expect(bridgeEditorId(false, "inward", "other")).toBe("other");
     expect(bridgeEditorId(false, null, null)).toBeNull();
+  });
+
+  it("writes a parked section even when that section is the open reading buffer", () => {
+    expect(parkedToWrite(["tyrell-gaines-2029"], "naming", null)).toEqual(["tyrell-gaines-2029"]);
+    expect(parkedToWrite(["inward", "other"], "inward", null)).toEqual(["other"]);
+    expect(parkedToWrite(["inward", "other"], "naming", "inward")).toEqual(["inward"]);
+    expect(parkedToWrite(["inward", "other"], "naming", null)).toEqual(["inward", "other"]);
+    expect(parkedToWrite(["tyrell-gaines-2029"], "tyrell-gaines-2029", null)).toEqual([]);
+  });
+
+  it("reports which dirty ids a save landed, including a named node", () => {
+    expect(unsavedIds(["parked"], true, "open")).toEqual(["parked", "open"]);
+    expect(unsavedIds(["parked"], false, "open")).toEqual(["parked"]);
+    expect(unsavedIds([], true, null)).toEqual([]);
+    expect(saveReport(["inward", "other"], ["other"], null, false)).toEqual({ saved: ["inward"], dirty: true });
+    expect(saveReport(["inward"], [], "inward", false)).toEqual({ saved: ["inward"], dirty: false });
+    expect(saveReport(["inward"], ["inward"], "inward", true)).toEqual({ saved: [], dirty: true });
+    expect(namedOpen("inward", "inward", true, new Set())).toBe(true);
+    expect(namedOpen("inward", "naming", true, new Set(["inward"]))).toBe(false);
+    expect(readingUnchanged("same", "same", false)).toBe(true);
+    expect(readingUnchanged("next", "same", false)).toBe(false);
+    expect(readingUnchanged("same", "same", true)).toBe(false);
   });
 
   it("reads and replaces only the frames that hold that section", () => {
