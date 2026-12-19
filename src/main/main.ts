@@ -31,7 +31,7 @@ import { exportBook, exportChapter, exportDocxFiles, type ChapterExport } from "
 import { nextMatch, previousMatch, type FindHit, type FindPart } from "../ui/find";
 import { chapterPdf, exportPdfWithPictures } from "../export/pdf";
 import { rasterizePicture } from "../ui/rasterize";
-import { formatAccelerator } from "../ui/keys";
+import { FILE_SAVE_ACCELERATOR, formatAccelerator, isSaveChord } from "../ui/keys";
 import { blockAtLine, lineOffset, offsetFraction, scrollToSpot, sourceOffset } from "../ui/locate";
 import { divisionLabel, divisions, effectiveUnit, filePath, findNode, nodeWordCount, parseSection, serializeSection, serializeTitle, slugify, UNITS, walk, type Division, type Header, type Status, type TreeNode, type Unit } from "../internals/model";
 import { joinPath, parentPath } from "../internals/path";
@@ -55,7 +55,21 @@ import { listen } from "@tauri-apps/api/event";
 import { writeChange as recordEditorChange } from "../live/edit";
 import { headerHistory } from "../live/headerHistory";
 import { headerIsOpen, placeHeader } from "../live/placeHeader";
-import { bridgeEditorId, bridgeHost, markBridgeDirty, opensDirty, parkedStateIn, writeParkedState } from "../live/host";
+import {
+  bridgeEditorId,
+  bridgeHost,
+  markBridgeDirty,
+  namedOpen as namedOpenNode,
+  opensDirty,
+  parkedStateIn,
+  parkedToWrite,
+  readingUnchanged as readingBodyUnchanged,
+  saveReport,
+  unsavedIds as unsavedNodeIds,
+  writeParkedState,
+} from "../live/host";
+import { flushUntilClean } from "../live/flush";
+import type { SaveReport } from "../live/session";
 import { reflectHeader } from "../ui/headerPaint";
 import { answer, type LiveHost } from "../live/session";
 import { allowBook, bridgeReply, clearPlace, pandocDocx, readRefresh, setOpenBook, startupBookPath, tauriFs, writePlace } from "../ui/tauriFs";
@@ -201,6 +215,7 @@ const editorExtensions = [
     { key: "Mod-b", run: () => (runCommand("strong"), true) },
     { key: "Mod-i", run: () => (runCommand("emphasis"), true) },
     { key: "Mod-e", run: () => (runCommand("inline-code"), true) },
+    { key: "Mod-s", run: () => (requestSave(), true), preventDefault: true },
     { key: "Mod-r", run: () => (refreshDisplay(), true) },
     { key: "Mod-z", run: () => requestHistory("undo"), preventDefault: true },
     { key: "Mod-y", mac: "Mod-Shift-z", run: () => requestHistory("redo"), preventDefault: true },
@@ -397,16 +412,72 @@ async function flush(): Promise<void> {
   await joinOrStart();
 }
 
+function requestSave(): void {
+  void saveFromBridge(null);
+}
+
+async function saveFromBridge(nodeId: string | null): Promise<SaveReport> {
+  rememberLiveBuffers();
+  const before = unsavedIds();
+  await writeRequested(nodeId);
+  return saveReport(before, unsavedIds(), nodeId, titleDirty);
+}
+
+async function writeRequested(nodeId: string | null): Promise<void> {
+  if (nodeId) await saveNamed(nodeId);
+  else await flush();
+}
+
+function rememberLiveBuffers(): void {
+  rememberOpen();
+  syncReadingBody();
+}
+
+function syncReadingBody(): void {
+  const node = ownedReading();
+  if (node) parkReadingBody(node);
+}
+
+function parkReadingBody(node: TreeNode): void {
+  const body = editor.state.doc.toString();
+  if (readingBodyUnchanged(body, node.body, parked.has(node.header.id))) return;
+  node.body = body;
+  parked.add(node.header.id);
+}
+
+function unsavedIds(): string[] {
+  return unsavedNodeIds(parked, dirty, selectedNodeId());
+}
+
+async function saveNamed(nodeId: string): Promise<void> {
+  if (await namedSaveBlocked()) return;
+  await writeNamed(nodeId);
+  paintSaved();
+}
+
+async function namedSaveBlocked(): Promise<boolean> {
+  if (await flushPaused()) return true;
+  return joinNamedFlight();
+}
+
+async function joinNamedFlight(): Promise<boolean> {
+  if (!saveFlight) return false;
+  await saveFlight;
+  return false;
+}
+
+async function writeNamed(nodeId: string): Promise<void> {
+  if (namedOpenNode(nodeId, selectedNodeId(), dirty, parked)) await saveOpenBuffer();
+  else await saveClosed(nodeId);
+}
+
 function flushRefused(): boolean {
   return book == null || companionBusy;
 }
 
 async function joinOrStart(): Promise<void> {
-  if (saveFlight) {
-    await saveFlight;
-    return;
-  }
-  await startFlush();
+  if (saveFlight) await saveFlight;
+  await flushUntilClean(startFlush, unsaved);
 }
 
 async function startFlush(): Promise<void> {
@@ -561,12 +632,7 @@ async function saveParked(): Promise<void> {
 }
 
 async function saveParkedIds(openId: string | null): Promise<void> {
-  for (const id of [...parked]) await saveParkedId(id, openId);
-}
-
-async function saveParkedId(id: string, openId: string | null): Promise<void> {
-  if (id === openId) return;
-  await saveClosed(id);
+  for (const id of parkedToWrite([...parked], openId, null)) await saveClosed(id);
 }
 
 async function saveClosed(id: string): Promise<void> {
@@ -2037,6 +2103,7 @@ function liveHost(): LiveHost {
     fs,
     onEdited: noteBridgeEdit,
     now: () => new Date().toISOString(),
+    save: saveFromBridge,
   });
 }
 
@@ -3671,6 +3738,7 @@ async function installMenu(): Promise<void> {
         text: "File",
         items: [
           await MenuItem.new({ id: "open", text: "Open Book…", accelerator: "CmdOrCtrl+O", action: () => void openFolder() }),
+          await MenuItem.new({ id: "save", text: "Save", accelerator: FILE_SAVE_ACCELERATOR, action: requestSave }),
           await MenuItem.new({ id: "refresh", text: "Refresh", accelerator: "CmdOrCtrl+R", action: refreshDisplay }),
           await MenuItem.new({ id: "export", text: "Export Manuscript…", accelerator: "CmdOrCtrl+Shift+E", action: () => void exportManuscript() }),
           await MenuItem.new({ id: "export-pdf", text: "Export PDF…", action: () => void exportPdfManuscript() }),
@@ -3723,6 +3791,7 @@ const macShortcuts = usesMacShortcuts();
 fileButton.addEventListener("pointerdown", (event) => {
   toggleBarMenu(event, fileButton, [
     { label: "Open", shortcut: formatAccelerator("CmdOrCtrl+O", macShortcuts), run: () => void openFolder() },
+    { label: "Save", shortcut: formatAccelerator(FILE_SAVE_ACCELERATOR, macShortcuts), run: requestSave },
     { label: "Refresh", shortcut: formatAccelerator("CmdOrCtrl+R", macShortcuts), run: refreshDisplay },
     { label: "Export", shortcut: formatAccelerator("CmdOrCtrl+Shift+E", macShortcuts), run: () => void exportManuscript() },
     { label: "Export PDF", run: () => void exportPdfManuscript() },
@@ -4554,10 +4623,9 @@ document.addEventListener("keydown", (event) => {
   if (meta && event.key.toLowerCase() === "k") {
     event.preventDefault();
     togglePalette();
-  } else if (meta && event.key.toLowerCase() === "s") {
+  } else if (isSaveChord(event) && !event.defaultPrevented) {
     event.preventDefault();
-    dirty = true;
-    void flush();
+    requestSave();
   } else if (event.key === "Escape") {
     closePalette();
     if (!event.defaultPrevented) dismissFind(editor);
@@ -4566,6 +4634,11 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+document.addEventListener("keydown", (event) => {
+  if (!isSaveChord(event) || event.defaultPrevented) return;
+  event.preventDefault();
+  requestSave();
+}, true);
 document.addEventListener("pointerdown", (event) => {
   if (contextMenu.hidden) return;
   if (event.target instanceof Node && contextMenu.contains(event.target)) return;
