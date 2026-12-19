@@ -44,7 +44,7 @@ describe("mcp port", () => {
 });
 
 describe("Bookwriter MCP", () => {
-  it("rejects a missing bearer token and lists the six tools with one", async () => {
+  it("rejects a missing bearer token and lists the manuscript tools with one", async () => {
     const mcp = await listen();
     const bare = await fetch(`http://127.0.0.1:${mcp.port}/mcp`, {
       method: "POST",
@@ -67,6 +67,7 @@ describe("Bookwriter MCP", () => {
       "get_place",
       "list_nodes",
       "read_node",
+      "save",
       "search_book",
     ]);
     const listed = Object.fromEntries(tools.tools.map((tool) => [tool.name, tool.annotations?.readOnlyHint]));
@@ -75,6 +76,7 @@ describe("Bookwriter MCP", () => {
     expect(listed.read_node).toBe(true);
     expect(listed.search_book).toBe(true);
     expect(listed.edit_node).not.toBe(true);
+    expect(listed.save).not.toBe(true);
     const editTool = tools.tools.find((tool) => tool.name === "edit_node");
     expect(editTool?.description ?? "").toContain("frontmatter");
     expect(editTool?.description ?? "").toContain("replace_all");
@@ -136,6 +138,8 @@ describe("Bookwriter MCP", () => {
     expect(found.node_id).toBe("alpha");
     const archived = await call(client, "archive_node", { book_path: beta.root, node_id: "inward", label: "before" });
     expect(archived.node_id).toBe("beta");
+    const saved = await call(client, "save", { book_path: alpha.root, node_id: "inward" });
+    expect(saved.node_id).toBe("alpha");
     await client.close();
   });
 
@@ -174,6 +178,9 @@ describe("Bookwriter MCP", () => {
       const archive = await tool(client, "archive_node", { node_id: "inward", label: "nope" });
       expect(archive.isError).toBe(true);
       expect(archive.text).toContain("archive_node is refused");
+      const save = await tool(client, "save", { node_id: "inward" });
+      expect(save.isError).toBe(true);
+      expect(save.text).toContain("save is refused");
       expect(await readFile(section, "utf8")).toBe(before);
       await expect(access(join(closed.root, "manuscript", "trash"))).rejects.toThrow();
 

@@ -38,7 +38,7 @@ With no directory, bookwriter opens spec-book/.
 
 Inside the window:
 
-- **File → Open Book** (⌘O) opens another folder. **Refresh** (⌘R) reads the book from disk again and shows it. It does not save the open buffer first. **Export Manuscript** (⌘⇧E) writes one Markdown file. **Export PDF** writes a PDF. The PDF prints the front matter's notes at the end of the front matter and each chapter's notes at the end of that chapter. **Export Chapters to Word** writes each front-matter piece as `FM-title.docx` and each chapter as `cc-title.docx` into one directory.
+- **File → Open Book** (⌘O) opens another folder. **Save** (⌘S) writes dirty edits to disk. **Refresh** (⌘R) reads the book from disk again and shows it. It does not save the open buffer first. **Export Manuscript** (⌘⇧E) writes one Markdown file. **Export PDF** writes a PDF. The PDF prints the front matter's notes at the end of the front matter and each chapter's notes at the end of that chapter. **Export Chapters to Word** writes each front-matter piece as `FM-title.docx` and each chapter as `cc-title.docx` into one directory.
 - The outline is the book. Drag a row to reorder it, or drop it on a folder to nest it. Right-click a chapter and choose **Export to PDF** to write a PDF of that chapter and the sections inside it. The form under the outline edits the title, synopsis, status, role, and unit. The book title is the field at the top of the window.
 - A section opens in the Markdown editor. A folder opens as a reading view of that folder, in tree order. Typing in the reading view edits the section under the caret.
 - **Markup** shows or hides the preview beside the editor. The preview follows the buffer, including unsaved text. Typing in the preview edits that buffer. Clicking in the Markdown scrolls the preview to that place.
@@ -104,7 +104,7 @@ The body is Pandoc Markdown. A heading in the body is a subsection, written with
 
 ## MCP server
 
-Bookwriter can share the open manuscript with a Grok Bot agent. The window publishes `.bookwriter/bridge.json` while a book is open. A Node server speaks MCP over Streamable HTTP on `127.0.0.1` and forwards each `book_path` to that book's bridge. Reads also work when the window is closed: they use the files on disk and do not create `manuscript/` or `manuscript/trash/`. `edit_node` and `archive_node` are refused until the window is open. An edit checks `expected_hash`, the hash `read_node` returns. That hash is the SHA-256 of the canonical frontmatter and body, so a change to either one is a conflict until the caller reads again. `edit_node` takes a `body`, a list of `edits`, or `frontmatter`, and `frontmatter` may accompany a body or a list of edits. `frontmatter` is a map of `title`, `synopsis`, `status`, `role`, and `unit`. It changes only the named fields; the others keep their values and their canonical lines. `id` is not editable. Each edit replaces the first match. `replace_all: true` replaces every non-overlapping match, and the replacement is inserted as plain text. A search that matches nothing is an error either way. Cmd-Z undoes an edit that landed, including a frontmatter change. The outline, the header form, and the preview show the new title and synopsis while the window is open.
+Bookwriter can share the open manuscript with a Grok Bot agent. The window publishes `.bookwriter/bridge.json` while a book is open. A Node server speaks MCP over Streamable HTTP on `127.0.0.1` and forwards each `book_path` to that book's bridge. Reads also work when the window is closed: they use the files on disk and do not create `manuscript/` or `manuscript/trash/`. `edit_node`, `archive_node`, and `save` are refused until the window is open. `save` writes dirty edits to disk. Pass `node_id` to save one section; omit it to save every dirty node. It succeeds when nothing is dirty. An edit checks `expected_hash`, the hash `read_node` returns. That hash is the SHA-256 of the canonical frontmatter and body, so a change to either one is a conflict until the caller reads again. `edit_node` takes a `body`, a list of `edits`, or `frontmatter`, and `frontmatter` may accompany a body or a list of edits. `frontmatter` is a map of `title`, `synopsis`, `status`, `role`, and `unit`. It changes only the named fields; the others keep their values and their canonical lines. `id` is not editable. Each edit replaces the first match. `replace_all: true` replaces every non-overlapping match, and the replacement is inserted as plain text. A search that matches nothing is an error either way. Cmd-Z undoes an edit that landed, including a frontmatter change. The outline, the header form, and the preview show the new title and synopsis while the window is open.
 
 ```
 npm install
@@ -150,7 +150,7 @@ Point the MCP client at the tunnel URL with the path `/mcp` and the same bearer 
 | `src-tauri/src/lib.rs` | Reads and writes the book folder |
 | `src-tauri/src/bridge.rs` | Per-book localhost bridge |
 | `src/live/session.ts` | Live editor reads and edits |
-| `src/mcp/server.ts` | MCP server for the six manuscript tools |
+| `src/mcp/server.ts` | MCP server for the manuscript tools |
 
 Tests are the `*.test.ts` files next to the source, and the tests at the bottom of `src-tauri/src/lib.rs`.
 

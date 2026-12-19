@@ -18,7 +18,7 @@ type BridgeRecord = {
   bookRoot: string;
 };
 
-const WRITES = new Set(["edit_node", "archive_node"]);
+const WRITES = new Set(["edit_node", "archive_node", "save"]);
 
 export async function runTool(name: string, args: Record<string, unknown>): Promise<ToolPayload> {
   const root = await resolveBook(optionalString(args.book_path));

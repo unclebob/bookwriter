@@ -161,6 +161,15 @@ function registerWrites(server: McpServer): void {
     },
     (args) => perform("archive_node", args),
   );
+  server.registerTool(
+    "save",
+    {
+      description:
+        "Write dirty edits to disk. Pass node_id to save one section; omit it to save every dirty node in the open book. Succeeds when nothing is dirty. Refused when Bookwriter is closed.",
+      inputSchema: { node_id: z.string().optional(), book_path: bookPath },
+    },
+    (args) => perform("save", args),
+  );
 }
 
 async function perform(name: string, args: Record<string, unknown>) {

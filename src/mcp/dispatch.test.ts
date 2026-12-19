@@ -52,6 +52,9 @@ describe("closed and broken bridges", () => {
     expect(listed.ok).toBe(true);
     const refused = await runTool("edit_node", { book_path: root, node_id: "x", expected_hash: "y", body: "z" });
     expect(refused.error?.code).toBe("closed");
+    const save = await runTool("save", { book_path: root });
+    expect(save.error?.code).toBe("closed");
+    expect(save.error?.message).toContain("save is refused");
   });
 
   it("does not trust a ping whose body has no result", async () => {
