@@ -65,9 +65,11 @@ function hostFor(options: {
   parked?: Map<string, EditorState>;
   fs?: Fs;
   now?: string;
-}): { host: LiveHost; edited: string[]; parked: Map<string, EditorState> } {
+  save?: LiveHost["save"];
+}): { host: LiveHost; edited: string[]; parked: Map<string, EditorState>; saved: Array<string | null> } {
   const parked = options.parked ?? new Map<string, EditorState>();
   const edited: string[] = [];
+  const saved: Array<string | null> = [];
   const host: LiveHost = {
     root: options.root ?? "/books/trial",
     title: "Trial",
@@ -84,8 +86,14 @@ function hostFor(options: {
     fs: options.fs ?? rejectingFs(),
     onEdited: (id) => edited.push(id),
     now: () => options.now ?? "2026-12-13T14:25:07.123Z",
+    save: "save" in options ? options.save : async (nodeId) => {
+      saved.push(nodeId);
+      const ids = nodeId ? [nodeId] : [...host.dirty];
+      for (const id of ids) host.dirty.delete(id);
+      return { saved: ids, dirty: host.dirty.size > 0 };
+    },
   };
-  return { host, edited, parked };
+  return { host, edited, parked, saved };
 }
 
 function rejectingFs(): Fs {
@@ -224,6 +232,36 @@ describe("live manuscript edges", () => {
     expect(messageOf(await answer(host, { method: "archive_node", params: { node_id: "inward" } }))).toContain("label");
     expect(messageOf(await answer(host, { method: "archive_node", params: { node_id: "inward", label: "   " } }))).toContain("label");
     expect(messageOf(await answer(host, { method: "nope", params: {} }))).toContain("Unknown method");
+  });
+
+  it("saves dirty nodes through the open window and succeeds when nothing is dirty", async () => {
+    const section = node("/books/trial", "Unsaved.\n");
+    const dirty = hostFor({ nodes: [section], dirty: ["inward"] });
+    const wrote = ok<{ saved: string[]; dirty: boolean }>(await answer(dirty.host, { method: "save", params: {} }));
+    expect(wrote).toEqual({ saved: ["inward"], dirty: false });
+    expect(dirty.saved).toEqual([null]);
+    expect(dirty.host.dirty.has("inward")).toBe(false);
+
+    const one = hostFor({ nodes: [section], dirty: ["inward"] });
+    const named = ok<{ saved: string[]; dirty: boolean }>(
+      await answer(one.host, { method: "save", params: { node_id: "inward" } }),
+    );
+    expect(named.saved).toEqual(["inward"]);
+    expect(one.saved).toEqual(["inward"]);
+
+    const clean = hostFor({ nodes: [section] });
+    const idle = ok<{ saved: string[]; dirty: boolean }>(await answer(clean.host, { method: "save", params: {} }));
+    expect(idle).toEqual({ saved: [], dirty: false });
+    expect(clean.saved).toEqual([null]);
+  });
+
+  it("refuses save for a missing node and when the window cannot save", async () => {
+    const section = node("/books/trial", "Body.\n");
+    const { host } = hostFor({ nodes: [section] });
+    expect(messageOf(await answer(host, { method: "save", params: { node_id: "missing" } }))).toContain("No section");
+    const closed = hostFor({ nodes: [section], save: undefined });
+    closed.host.save = undefined;
+    expect(messageOf(await answer(closed.host, { method: "save", params: {} }))).toContain("save");
   });
 
   it("archives the parked buffer, a clean editor, and a second copy", async () => {

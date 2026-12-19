@@ -45,6 +45,13 @@ export type LiveHost = {
   fs: Fs;
   onEdited(id: string): void;
   now(): string;
+  /** Write dirty buffers to disk. Absent when the window cannot save. */
+  save?(nodeId: string | null): Promise<SaveReport>;
+};
+
+export type SaveReport = {
+  saved: string[];
+  dirty: boolean;
 };
 
 export type ToolFailure = {
@@ -82,6 +89,7 @@ function dispatch(host: LiveHost, request: Request): Promise<ToolResult> {
   if (request.method === "search_book") return Promise.resolve(searchBook(host, request.params));
   if (request.method === "edit_node") return editNode(host, request.params);
   if (request.method === "archive_node") return archiveNode(host, request.params);
+  if (request.method === "save") return saveNodes(host, request.params);
   return Promise.resolve(failure("bad_request", `Unknown method ${request.method}.`));
 }
 
@@ -386,6 +394,21 @@ function dispatchBody(view: EditorView, next: string, snapshot: HeaderSnapshot |
 
 function replaceBody(state: EditorState, next: string, snapshot: HeaderSnapshot | null): EditorState {
   return replaceState(state, next, snapshot ? replaceHeader.of(snapshot) : undefined);
+}
+
+async function saveNodes(host: LiveHost, params: Record<string, unknown>): Promise<ToolResult> {
+  if (!host.save) return failure("closed", "Bookwriter cannot save this book.");
+  const id = saveTarget(params);
+  if (!id.ok) return id;
+  if (id.nodeId && !findNode(host.nodes, id.nodeId)) return missing(id.nodeId);
+  return { ok: true, result: await host.save(id.nodeId) };
+}
+
+function saveTarget(params: Record<string, unknown>): { ok: true; nodeId: string | null } | ToolFailure {
+  if (params.node_id === undefined) return { ok: true, nodeId: null };
+  const id = stringField(params, "node_id");
+  if (!id) return failure("bad_request", "save needs a node_id when one is given.");
+  return { ok: true, nodeId: id };
 }
 
 async function archiveNode(host: LiveHost, params: Record<string, unknown>): Promise<ToolResult> {
