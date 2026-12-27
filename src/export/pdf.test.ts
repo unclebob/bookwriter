@@ -703,6 +703,176 @@ describe("pdf pictures", () => {
   });
 });
 
+function imageBox(pdf: string, index = 0): { w: number; h: number; x: number; y: number } {
+  const match = new RegExp(`q ([\\d.]+) 0 0 ([\\d.]+) ([\\d.]+) ([\\d.]+) cm /Im${index} Do Q`).exec(pdf);
+  expect(match).not.toBeNull();
+  return { w: Number(match![1]), h: Number(match![2]), x: Number(match![3]), y: Number(match![4]) };
+}
+
+function textLines(pdf: string): { x: number; y: number; text: string }[] {
+  const out: { x: number; y: number; text: string }[] = [];
+  for (const block of pdf.matchAll(/BT [\d.]+ g ([\d.]+) ([\d.]+) Td([\s\S]*?) ET/g)) {
+    const text = [...block[3].matchAll(/\(((?:\\.|[^\\)])*)\) Tj/g)].map((part) => unescapePdf(part[1])).join("");
+    if (text) out.push({ x: Number(block[1]), y: Number(block[2]), text });
+  }
+  return out;
+}
+
+function lineContaining(pdf: string, snippet: string): { x: number; y: number; text: string } | null {
+  return textLines(pdf).find((line) => line.text.includes(snippet)) ?? null;
+}
+
+function beside(text: { y: number } | null, image: { y: number; h: number }): boolean {
+  if (!text) return false;
+  return text.y < image.y + image.h && text.y > image.y;
+}
+
+const wrapWords =
+  "The river ran under the old stones and the carts went over them every market day while the mill wheel turned and the children counted the arches from the bank. ";
+
+describe("pdf floated pictures", () => {
+  it("sits a right float on the right edge and wraps the following text beside it", async () => {
+    await withBook({ "bridge.jpg": makeJpeg(400, 300) }, async (root) => {
+      const md = `![The bridge](bridge.jpg){width=35% float=right}\n\n${wrapWords.repeat(4)}\n`;
+      const { pdf } = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      const image = imageBox(pdf);
+      expect(image.x + image.w).toBeCloseTo(540, 0);
+      expect(image.w).toBeCloseTo(468 * 0.35, 0);
+      const first = lineContaining(pdf, "The river");
+      expect(first?.x).toBe(72);
+      expect(beside(first, image)).toBe(true);
+      expect(first!.x + 20).toBeLessThan(image.x);
+      expect(pdf).not.toContain("float=right");
+      expect(shown(pdf)).toContainEqual({ font: "F4", text: "The bridge" });
+    });
+  });
+
+  it("sits a left float on the left edge and starts the wrapped text to its right", async () => {
+    await withBook({ "bridge.jpg": makeJpeg(400, 300) }, async (root) => {
+      const md = `![The bridge](bridge.jpg){width=35% float=left} ${wrapWords.repeat(4)}\n`;
+      const { pdf } = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      const image = imageBox(pdf);
+      expect(image.x).toBeCloseTo(72, 0);
+      const first = lineContaining(pdf, "The river");
+      expect(first!.x).toBeGreaterThan(image.x + image.w);
+      expect(beside(first, image)).toBe(true);
+    });
+  });
+
+  it("returns text to the full column once it has passed the picture and its caption", async () => {
+    await withBook({ "bridge.jpg": makeJpeg(200, 80) }, async (root) => {
+      const md = `![Span](bridge.jpg){width=30% float=left}\n\n${wrapWords.repeat(8)}\n`;
+      const { pdf } = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      const image = imageBox(pdf);
+      const caption = placed(pdf, "Span");
+      expect(caption).not.toBeNull();
+      expect(Number(caption!.y)).toBeLessThan(image.y);
+      const lines = [...pdf.matchAll(/BT 0 g ([\d.]+) ([\d.]+) Td([\s\S]*?) ET/g)]
+        .map((match) => ({ x: Number(match[1]), y: Number(match[2]), text: match[3] }))
+        .filter((line) => line.text.includes("river") || line.text.includes("stones"));
+      const besideLines = lines.filter((line) => line.y > image.y && line.y < image.y + image.h);
+      const below = lines.filter((line) => line.y < Number(caption!.y) - 2);
+      expect(besideLines.length).toBeGreaterThan(0);
+      expect(besideLines.every((line) => line.x > image.x + image.w)).toBe(true);
+      expect(below.length).toBeGreaterThan(0);
+      expect(below.some((line) => line.x === 72)).toBe(true);
+    });
+  });
+
+  it("keeps a picture without float centred, and ignores a float that is not left or right", async () => {
+    await withBook({ "a.png": rgbPng }, async (root) => {
+      const plain = "![Half](a.png){width=50%}\n";
+      const plainPdf = markdownToPdf(plain, "", await loadPictures(nodeFs(), root, plain)).pdf;
+      expect(plainPdf).toMatch(/q 234 0 0 234 /);
+      const plainBox = imageBox(plainPdf);
+      expect(plainBox.x).toBeCloseTo(72 + (468 - 234) / 2, 0);
+
+      const invalid = "![Half](a.png){width=50% float=sideways}\n";
+      const invalidPdf = markdownToPdf(invalid, "", await loadPictures(nodeFs(), root, invalid)).pdf;
+      const invalidBox = imageBox(invalidPdf);
+      expect(invalidBox.w).toBeCloseTo(234, 0);
+      expect(invalidBox.x).toBeCloseTo(plainBox.x, 0);
+      expect(invalidPdf).not.toContain("float=sideways");
+    });
+  });
+
+  it("moves a float that does not fit the rest of the page onto the next page", async () => {
+    await withBook({ "p.jpg": makeJpeg(600, 400) }, async (root) => {
+      const filler = ("word ".repeat(120) + "\n\n").repeat(3);
+      const md = `${filler}![Fits not](p.jpg){width=40% float=right}\n\nAfter the picture the text continues on the new page beside the float.\n`;
+      const result = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      const pages = result.pdf.split("/Type /Page /Parent");
+      const pageWithImage = pages.findIndex((page) => page.includes("/Im0 Do"));
+      expect(pageWithImage).toBeGreaterThan(0);
+      expect(pages[pageWithImage]).toContain("After");
+    });
+  });
+
+  it("places two floats on opposite sides and keeps the text between them", async () => {
+    await withBook({ "left.jpg": makeJpeg(300, 200), "right.jpg": makeJpeg(300, 200) }, async (root) => {
+      const md =
+        `![Left](left.jpg){width=28% float=left}\n\n![Right](right.jpg){width=28% float=right}\n\n${wrapWords.repeat(5)}\n`;
+      const { pdf } = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      const left = imageBox(pdf, 0);
+      const right = imageBox(pdf, 1);
+      expect(left.x).toBeCloseTo(72, 0);
+      expect(right.x + right.w).toBeCloseTo(540, 0);
+      const first = lineContaining(pdf, "The river");
+      expect(first!.x).toBeGreaterThan(left.x + left.w);
+      expect(first!.x).toBeLessThan(right.x);
+    });
+  });
+
+  it("does not squeeze text beside a float that leaves too little room", async () => {
+    await withBook({ "wide.jpg": makeJpeg(800, 200) }, async (root) => {
+      const md = `![Wide](wide.jpg){width=100% float=right}\n\nThe text after a full-width float stays on its own lines.\n`;
+      const { pdf } = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      const image = imageBox(pdf);
+      const after = lineContaining(pdf, "The text after");
+      expect(after?.x).toBe(72);
+      expect(after!.y).toBeLessThan(image.y);
+    });
+  });
+
+  it("clears a float before a heading, a code block, a table, a rule, a list, and a quote", async () => {
+    await withBook({ "bridge.jpg": makeJpeg(400, 400) }, async (root) => {
+      const blocks = [
+        "# After heading",
+        "```\ncode line\n```",
+        "| Head |\n| --- |\n| cell |",
+        "---",
+        "- listed item",
+        "> quoted line",
+      ];
+      for (const block of blocks) {
+        const md = `![Tall](bridge.jpg){width=40% float=right}\n\nShort.\n\n${block}\n`;
+        const { pdf } = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+        const image = imageBox(pdf);
+        const marker =
+          block.startsWith("#")
+            ? lineContaining(pdf, "After heading")
+            : block.startsWith("```")
+              ? lineContaining(pdf, "code line")
+              : block.startsWith("|")
+                ? lineContaining(pdf, "Head")
+                : block.startsWith("---")
+                  ? null
+                  : block.startsWith("-")
+                    ? lineContaining(pdf, "listed item")
+                    : lineContaining(pdf, "quoted line");
+        if (block.startsWith("---")) {
+          const rule = /0\.6 G 0\.5 w 72 ([\d.]+) m 540/.exec(pdf);
+          expect(rule).not.toBeNull();
+          expect(Number(rule![1])).toBeLessThan(image.y);
+        } else {
+          expect(marker).not.toBeNull();
+          expect(marker!.y).toBeLessThan(image.y);
+        }
+      }
+    });
+  });
+});
+
 describe("pdf edges", () => {
   it("centres a chapter line and keeps the heading beneath it", () => {
     const { pdf } = markdownToPdf('<p class="chapter-number">Chapter 1</p>\n\n# The Title {-}\n\nHello.\n');
