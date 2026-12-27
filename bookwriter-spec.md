@@ -89,6 +89,10 @@ Files are UTF-8 with LF line endings.
 
 Pictures live in `images/`, beside `manuscript/`. A picture path in a text is relative to the book folder. `images/bridge.jpg` is that file.
 
+A picture may carry an attribute block: `![caption](images/file){width=100%}`. The block may name `width`, `height`, and `float`. `float=left` or `float=right` sits the picture against that edge of the text column, and the following body text wraps beside it with a small gap. The picture may stand on its own line or open a paragraph. When a caption is shown, it stays with the floated picture. Once the text has passed the picture and its caption, the text returns to the full column. A picture with no `float` is laid out as before. A `float` value other than `left` or `right` is ignored.
+
+The preview and the PDF use the same float rules. A float that does not fit the rest of a PDF page moves to the next page with the text that follows it. A float taller than the remaining text keeps the text beside it until the text ends. Two floats on opposite sides leave a column of text between them. Two floats on the same side stack. A float that would leave less than a short line of text is placed as an ordinary picture, and the following text sits below it. Headings, code blocks, tables, rules, lists, and quotations clear floats, so they start below the picture and do not sit beside it.
+
 ## A section file
 
 The application owns the header. The writer owns the body. The header is rewritten in a fixed field order on every save. The body is written back as the editor holds it. The application does not parse the body and serialize it again, and it does not reflow it.
@@ -150,7 +154,7 @@ Find searches the open text. On the reading view it searches the texts on that s
 
 The open section has a rendered preview beside the Markdown. It can be shown or hidden.
 
-The preview is drawn from the editor buffer as the buffer changes, including text that has not been saved. It shows that section as export will show it. The title is a heading at the section's depth. Body headings are shifted by that same depth. A front-matter section shows its headings unnumbered. Code is highlighted. Footnotes are shown as notes, numbered in the order they appear in the section. Clicking a footnote marker scrolls the preview to that note, and the return mark on the note scrolls back to the marker. When the Markdown is displayed, the cursor moves to that same place. A picture path names a file in the book folder, and the preview shows that file. A broken fence or a footnote reference with no definition is visible in the preview.
+The preview is drawn from the editor buffer as the buffer changes, including text that has not been saved. It shows that section as export will show it. The title is a heading at the section's depth. Body headings are shifted by that same depth. A front-matter section shows its headings unnumbered. Code is highlighted. Footnotes are shown as notes, numbered in the order they appear in the section. Clicking a footnote marker scrolls the preview to that note, and the return mark on the note scrolls back to the marker. When the Markdown is displayed, the cursor moves to that same place. A picture path names a file in the book folder, and the preview shows that file. A picture with `float=left` or `float=right` sits on that side, and the following text wraps beside it, as the PDF will show it. A broken fence or a footnote reference with no definition is visible in the preview.
 
 The preview is a view of the buffer. Typing in the preview writes into that buffer at the caret and leaves every other byte as it was. Enter starts a new paragraph. Enter inside a code block starts a new line. Shift+Enter starts a new line. Clicking in the Markdown scrolls the preview to that place. A successful find scrolls the preview to the match.
 

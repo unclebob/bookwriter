@@ -13,6 +13,7 @@ import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 import { divisionOpener, transformBody } from "../export/export";
+import { takePictureAttrs, type PictureAttrs } from "../internals/pictureAttrs";
 import {
   clampHeadingLevel,
   codeSpanRanges,
@@ -75,12 +76,10 @@ md.core.ruler.push("image_size", (state) => {
       const image = children[i];
       const next = children[i + 1];
       if (image.type !== "image" || next?.type !== "text") continue;
-      const match = /^\{([^{}]*)\}/.exec(next.content);
-      if (!match) continue;
-      const style = imageSizeStyle(match[1]);
-      if (!style) continue;
-      image.attrSet("style", style);
-      const rest = next.content.slice(match[0].length);
+      const taken = takePictureAttrs(next.content);
+      if (!taken || !keepPictureAttrs(taken.attrs, taken.block)) continue;
+      applyPictureAttrs(image, taken.attrs);
+      const rest = next.content.slice(taken.length);
       if (rest.length === 0) children.splice(i + 1, 1);
       else next.content = rest;
     }
@@ -93,15 +92,26 @@ function cssLength(value: string): string | null {
   return value;
 }
 
-function imageSizeStyle(block: string): string | null {
-  const width = /(?:^|\s)width=(\S+)/.exec(block);
-  const height = /(?:^|\s)height=(\S+)/.exec(block);
+function imageSizeStyle(attrs: PictureAttrs): string | null {
   const parts: string[] = [];
-  const widthValue = width ? cssLength(width[1]) : null;
-  const heightValue = height ? cssLength(height[1]) : null;
+  const widthValue = attrs.width ? cssLength(attrs.width) : null;
+  const heightValue = attrs.height ? cssLength(attrs.height) : null;
   if (widthValue) parts.push(`width: ${widthValue}`);
   if (heightValue) parts.push(`height: ${heightValue}`);
   return parts.length === 0 ? null : parts.join("; ");
+}
+
+function keepPictureAttrs(attrs: PictureAttrs, block: string): boolean {
+  return imageSizeStyle(attrs) !== null || /(?:^|\s)float=/.test(block);
+}
+
+function applyPictureAttrs(
+  image: { attrSet: (name: string, value: string) => void; attrJoin: (name: string, value: string) => void },
+  attrs: PictureAttrs,
+): void {
+  const style = imageSizeStyle(attrs);
+  if (style) image.attrSet("style", style);
+  if (attrs.float) image.attrJoin("class", `float-${attrs.float}`);
 }
 
 const renderToken = md.renderer.renderToken.bind(md.renderer);

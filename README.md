@@ -78,7 +78,7 @@ Under `manuscript/`:
 - Any other `.md` file is a section.
 - `trash/` holds deleted pieces. Empty trash removes those pieces and leaves the folder. Export and the reading view skip it.
 - Sibling order is the numeric prefix: `010`, `020`, `030`. The words after the prefix are a name taken from the title when the piece is created. Renaming the title does not rename the file. Dragging rewrites the prefixes in that directory.
-- Pictures live in `images/`. A picture in the text is a path from the book folder, such as `images/bridge.jpg`.
+- Pictures live in `images/`. A picture in the text is a path from the book folder, such as `images/bridge.jpg`. Write `![caption](images/bridge.jpg){width=100%}` to size it. Add `float=left` or `float=right` to sit the picture on that side and let the following text wrap beside it, for example `![The bridge](images/bridge.jpg){width=35% float=right}`.
 
 Each Markdown file starts with a header the application owns. The body after the header is yours, and it is written back as the editor holds it.
 

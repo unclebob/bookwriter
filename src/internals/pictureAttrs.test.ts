@@ -28,11 +28,13 @@ describe("picture attributes", () => {
   it("takes a leading attribute block and leaves the rest of the text", () => {
     expect(takePictureAttrs("{width=35% float=right} beside")).toEqual({
       attrs: { width: "35%", height: null, float: "right" },
+      block: "width=35% float=right",
       length: "{width=35% float=right}".length,
     });
     expect(takePictureAttrs("no block")).toBeNull();
     expect(takePictureAttrs("{width=100%}")).toEqual({
       attrs: { width: "100%", height: null, float: null },
+      block: "width=100%",
       length: "{width=100%}".length,
     });
   });
