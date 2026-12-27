@@ -160,6 +160,38 @@ describe("preview", () => {
     expect(sized.html).not.toContain("{width=");
   });
 
+  it("floats a picture left or right and does not print the float field", () => {
+    const right = renderSection(
+      section("![The bridge](images/bridge.jpg){width=35% float=right}\n\nThe river ran under the stones.\n"),
+      [],
+    );
+    expect(right.html).toContain('class="float-right"');
+    expect(right.html).toContain('style="width: 35%"');
+    expect(right.html).toContain("The river ran under the stones.");
+    expect(right.html).not.toContain("float=right");
+    expect(right.html).not.toContain("{width=");
+
+    const left = renderSection(
+      section("![The bridge](images/bridge.jpg){width=35% float=left} The river ran under the stones.\n"),
+      [],
+    );
+    expect(left.html).toContain('class="float-left"');
+    expect(left.html).toContain("The river ran under the stones.");
+    expect(left.html).not.toContain("float=left");
+  });
+
+  it("leaves a picture without float as it is, and ignores a float that is not left or right", () => {
+    const plain = renderSection(section("![Map](images/map.png){width=40%}\n"), []);
+    expect(plain.html).toContain('style="width: 40%"');
+    expect(plain.html).not.toContain("float-");
+
+    const invalid = renderSection(section("![Map](images/map.png){width=40% float=sideways}\n"), []);
+    expect(invalid.html).toContain('style="width: 40%"');
+    expect(invalid.html).not.toContain("float-");
+    expect(invalid.html).not.toContain("float=sideways");
+    expect(invalid.html).toContain('alt="Map"');
+  });
+
   it("renders the whole manuscript in order and skips nothing it was given", () => {
     const preface = section("Before.\n", "front");
     preface.header = { ...preface.header, id: "preface", title: "Preface" };
