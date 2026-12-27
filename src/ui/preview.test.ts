@@ -190,6 +190,18 @@ describe("preview", () => {
     expect(invalid.html).not.toContain("float-");
     expect(invalid.html).not.toContain("float=sideways");
     expect(invalid.html).toContain('alt="Map"');
+
+    const bare = renderSection(section("![Map](images/map.png){float=right}\n"), []);
+    expect(bare.html).toContain('class="float-right"');
+    expect(bare.html).not.toContain("style=");
+    expect(bare.html).not.toContain("{float=right}");
+
+    const barePicture = renderSection(section("![Map](images/map.png)\n"), []);
+    expect(barePicture.html).toContain('alt="Map"');
+    expect(barePicture.html).not.toContain("float-");
+
+    const other = renderSection(section("![Map](images/map.png){note=keep}\n"), []);
+    expect(other.html).toContain("{note=keep}");
   });
 
   it("renders the whole manuscript in order and skips nothing it was given", () => {

@@ -335,7 +335,7 @@ body.pane-dragging { cursor: col-resize; user-select: none; }
   background: #fbf8f2;
 }
 
-.rendered-section { margin: 0 0 1.6rem; }
+.rendered-section { display: flow-root; margin: 0 0 1.6rem; }
 .rendered-section.break { break-before: page; }
 .reading > .break:first-child,
 .preview > .break:first-child { break-before: auto; }
@@ -359,6 +359,17 @@ body.pane-dragging { cursor: col-resize; user-select: none; }
   .page-break { display: none; }
 }
 .rendered-section img { max-width: 100%; height: auto; }
+.rendered-section img.float-left,
+.rendered-section img.float-right { margin-top: 0.15em; margin-bottom: 0.5em; }
+.rendered-section img.float-left { float: left; margin-right: 0.85em; }
+.rendered-section img.float-right { float: right; margin-left: 0.85em; }
+.rendered-section h1, .rendered-section h2, .rendered-section h3,
+.rendered-section h4, .rendered-section h5, .rendered-section h6,
+.rendered-section pre, .rendered-section table, .rendered-section hr,
+.rendered-section ul, .rendered-section ol, .rendered-section blockquote,
+.rendered-section .footnotes, .page-break {
+  clear: both;
+}
 .rendered-section h1, .rendered-section h2, .rendered-section h3,
 .rendered-section h4, .rendered-section h5, .rendered-section h6 {
   font-weight: 600;

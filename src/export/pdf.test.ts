@@ -744,6 +744,10 @@ describe("pdf floated pictures", () => {
       expect(first!.x + 20).toBeLessThan(image.x);
       expect(pdf).not.toContain("float=right");
       expect(shown(pdf)).toContainEqual({ font: "F4", text: "The bridge" });
+      const caption = placed(pdf, "The bridge");
+      expect(caption).not.toBeNull();
+      expect(Number(caption!.x)).toBeGreaterThan(300);
+      expect(Number(caption!.y)).toBeLessThan(image.y);
     });
   });
 
@@ -754,7 +758,7 @@ describe("pdf floated pictures", () => {
       const image = imageBox(pdf);
       expect(image.x).toBeCloseTo(72, 0);
       const first = lineContaining(pdf, "The river");
-      expect(first!.x).toBeGreaterThan(image.x + image.w);
+      expect(first!.x).toBeGreaterThan(image.x + image.w + 8);
       expect(beside(first, image)).toBe(true);
     });
   });
@@ -767,6 +771,7 @@ describe("pdf floated pictures", () => {
       const caption = placed(pdf, "Span");
       expect(caption).not.toBeNull();
       expect(Number(caption!.y)).toBeLessThan(image.y);
+      expect(Number(caption!.x)).toBeLessThan(200);
       const lines = [...pdf.matchAll(/BT 0 g ([\d.]+) ([\d.]+) Td([\s\S]*?) ET/g)]
         .map((match) => ({ x: Number(match[1]), y: Number(match[2]), text: match[3] }))
         .filter((line) => line.text.includes("river") || line.text.includes("stones"));
@@ -831,6 +836,70 @@ describe("pdf floated pictures", () => {
       const after = lineContaining(pdf, "The text after");
       expect(after?.x).toBe(72);
       expect(after!.y).toBeLessThan(image.y);
+    });
+  });
+
+  it("stacks two floats on the same side and keeps the text beside both", async () => {
+    await withBook({ "a.jpg": makeJpeg(200, 120), "b.jpg": makeJpeg(200, 120) }, async (root) => {
+      const md = `![One](a.jpg){width=30% float=left}\n\n![Two](b.jpg){width=30% float=left}\n\n${wrapWords.repeat(6)}\n`;
+      const { pdf } = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      const first = imageBox(pdf, 0);
+      const second = imageBox(pdf, 1);
+      expect(first.x).toBeCloseTo(72, 0);
+      expect(second.x).toBeCloseTo(72, 0);
+      expect(second.y + second.h).toBeLessThan(first.y);
+      const besideSecond = lineContaining(pdf, "The river");
+      expect(besideSecond!.x).toBeGreaterThan(first.x + first.w);
+    });
+  });
+
+  it("splits a long word that cannot fit beside a float", async () => {
+    await withBook({ "bridge.jpg": makeJpeg(400, 200) }, async (root) => {
+      const long = "Supercalifragilisticexpialidocious".repeat(4);
+      const md = `![Bridge](bridge.jpg){width=40% float=left}\n\n${long} after.\n`;
+      const { pdf } = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      const image = imageBox(pdf);
+      const pieces = textLines(pdf).filter((line) => line.text.includes("Super") || line.text.includes("docious"));
+      expect(pieces.length).toBeGreaterThan(1);
+      expect(pieces.every((line) => line.x > image.x + image.w || line.y < image.y)).toBe(true);
+    });
+  });
+
+  it("keeps a hard line break in the text beside a float", async () => {
+    await withBook({ "bridge.jpg": makeJpeg(300, 180) }, async (root) => {
+      const md = `![Bridge](bridge.jpg){width=35% float=right}\n\nFirst line beside the picture.  \nSecond line beside the picture.\n`;
+      const { pdf } = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      expect(lineContaining(pdf, "First line")).not.toBeNull();
+      expect(lineContaining(pdf, "Second line")).not.toBeNull();
+      expect(lineContaining(pdf, "First line")!.y).toBeGreaterThan(lineContaining(pdf, "Second line")!.y);
+      const blank = `![Bridge](bridge.jpg){width=35% float=right}\n\nHello  \n\u00a0\nWorld beside the picture.\n`;
+      const blankPdf = markdownToPdf(blank, "", await loadPictures(nodeFs(), root, blank)).pdf;
+      expect(lineContaining(blankPdf, "Hello")).not.toBeNull();
+      expect(lineContaining(blankPdf, "World")).not.toBeNull();
+    });
+  });
+
+  it("places the second of two wide opposite floats as an ordinary picture", async () => {
+    await withBook({ "left.jpg": makeJpeg(300, 160), "right.jpg": makeJpeg(300, 160) }, async (root) => {
+      const md = `![Left](left.jpg){width=55% float=left}\n\n![Right](right.jpg){width=55% float=right}\n\nAfter both pictures.\n`;
+      const { pdf } = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      const left = imageBox(pdf, 0);
+      const right = imageBox(pdf, 1);
+      expect(left.x).toBeCloseTo(72, 0);
+      expect(right.x).toBeCloseTo(72 + (468 - right.w) / 2, 0);
+      expect(lineContaining(pdf, "After both")!.y).toBeLessThan(right.y);
+    });
+  });
+
+  it("continues wrapping text on the next page after a float stays behind", async () => {
+    await withBook({ "bridge.jpg": makeJpeg(200, 80) }, async (root) => {
+      const md = `![Bridge](bridge.jpg){width=30% float=left}\n\n${wrapWords.repeat(40)}\n`;
+      const result = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      expect(result.pages).toBeGreaterThan(1);
+      const pages = result.pdf.split("/Type /Page /Parent");
+      expect(pages[1]).toContain("/Im0 Do");
+      expect(pages[2]).toContain("river");
+      expect(pages[2]).not.toContain("/Im0 Do");
     });
   });
 

@@ -3,6 +3,7 @@ import footnote from "markdown-it-footnote";
 import type { Fs } from "../internals/book";
 import { CHAPTER_NUMBER_CLASS, PAGE_BREAK_CLASS, exportNoteGroups, type ChapterExport } from "./export";
 import type { TreeNode } from "../internals/model";
+import { takePictureAttrs, type PictureFloat } from "../internals/pictureAttrs";
 import { bookPicturePath } from "../internals/pictures";
 import { joinPath } from "../internals/path";
 import { encodeImage, type EncodeOptions, type PdfImage } from "./pdfimage";
@@ -430,6 +431,59 @@ function wrapRuns(runs: Run[], size: number, width: number): Piece[][] {
   return out;
 }
 
+function skipLeadingSpace(tokens: Token[]): Token[] {
+  return tokens[0] && "space" in tokens[0] ? tokens.slice(1) : tokens;
+}
+
+function splitWideWord(word: Piece[], size: number, width: number): { pieces: Piece[]; rest: Token[] } {
+  const parts = cutLongWord(word, size, width);
+  return { pieces: parts[0], rest: parts.slice(1).map((part) => ({ word: part })) };
+}
+
+function wordSpacing(gap: Piece | null, line: LineBuf, size: number): number {
+  return gap && line.pieces.length ? pieceWidth(gap, size) : 0;
+}
+
+function wordOverflows(line: LineBuf, spacing: number, wordWidth: number, width: number): boolean {
+  return line.pieces.length > 0 && line.width + spacing + wordWidth > width;
+}
+
+function putLineWord(line: LineBuf, gap: Piece | null, word: Piece[], spacing: number, wordWidth: number): void {
+  if (gap && line.pieces.length) append(line.pieces, gap);
+  appendWord(line, word);
+  line.width += spacing + wordWidth;
+}
+
+function wideWordAtStart(line: LineBuf, word: Piece[], size: number, width: number): boolean {
+  return line.pieces.length === 0 && linePieceWidth(word, size) > width;
+}
+
+/** One wrapped line from `tokens`, and the tokens that did not fit. */
+function takeLine(tokens: Token[], size: number, width: number): { pieces: Piece[]; rest: Token[] } {
+  const line = blankLine();
+  let gap: Piece | null = null;
+  let index = 0;
+  while (index < tokens.length) {
+    const token = tokens[index];
+    if ("space" in token) {
+      gap = token.space;
+      index += 1;
+      continue;
+    }
+    if (wideWordAtStart(line, token.word, size, width)) {
+      const split = splitWideWord(token.word, size, width);
+      return { pieces: split.pieces, rest: skipLeadingSpace([...split.rest, ...tokens.slice(index + 1)]) };
+    }
+    const spacing = wordSpacing(gap, line, size);
+    const wordWidth = linePieceWidth(token.word, size);
+    if (wordOverflows(line, spacing, wordWidth, width)) break;
+    putLineWord(line, gap, token.word, spacing, wordWidth);
+    gap = null;
+    index += 1;
+  }
+  return { pieces: line.pieces, rest: skipLeadingSpace(tokens.slice(index)) };
+}
+
 type TextItem = { kind: "text"; pieces: Piece[]; size: number; x: number; y: number; gray?: number };
 type RuleItem = { kind: "rule"; y: number };
 type RectItem = { kind: "rect"; x: number; y: number; w: number; h: number; gray: number };
@@ -446,7 +500,16 @@ type TextOptions = {
   bullet?: string;
   keepWithNext?: number;
   center?: boolean;
+  besideFloats?: boolean;
 };
+
+const FLOAT_GAP = 10;
+const MIN_WRAP = 120;
+const CAPTION_SIZE = 9.5;
+const CAPTION_LEADING = CAPTION_SIZE * 1.35;
+
+type Floater = { side: PictureFloat; x: number; w: number; top: number; bottom: number };
+type Band = { x: number; width: number };
 
 const CODE_SIZE = 9;
 const CODE_LEADING = 11.5;
@@ -469,12 +532,21 @@ function textX(center: boolean | undefined, indent: number, pieces: Piece[], siz
   return MARGIN + indent + (TEXT_WIDTH - indent - linePieceWidth(pieces, size)) / 2;
 }
 
-function paintTextLine(page: Item[], pieces: Piece[], options: TextOptions, indent: number, index: number, y: number): void {
+function paintTextLine(
+  page: Item[],
+  pieces: Piece[],
+  options: TextOptions,
+  indent: number,
+  index: number,
+  y: number,
+  x?: number,
+): void {
   if (index === 0 && options.bullet) {
     const bullet: Piece = { codes: encode(options.bullet), font: options.font };
     page.push({ kind: "text", pieces: [bullet], size: options.size, x: MARGIN + indent - 14, y });
   }
-  page.push({ kind: "text", pieces, size: options.size, x: textX(options.center, indent, pieces, options.size), y });
+  const at = x ?? textX(options.center, indent, pieces, options.size);
+  page.push({ kind: "text", pieces, size: options.size, x: at, y });
 }
 
 function nextHold(
@@ -550,10 +622,44 @@ function paintCodeSlice(page: Item[], rows: CodeRow[], done: number, take: numbe
   return top - height;
 }
 
+function overlapsFloat(floater: Floater, top: number, leading: number): boolean {
+  return floater.bottom < top && floater.top > top - leading;
+}
+
+function bandBeside(floats: Floater[], indent: number, top: number, leading: number): Band {
+  let left = MARGIN + indent;
+  let right = PAGE_WIDTH - MARGIN;
+  for (const floater of floats) {
+    if (!overlapsFloat(floater, top, leading)) continue;
+    if (floater.side === "left") left = Math.max(left, floater.x + floater.w + FLOAT_GAP);
+    else right = Math.min(right, floater.x - FLOAT_GAP);
+  }
+  return { x: left, width: Math.max(0, right - left) };
+}
+
+function fittedPicture(
+  image: PdfImage,
+  size: { width?: number; height?: number },
+  available: number,
+  maxHeight: number,
+): { w: number; h: number } {
+  const shown = orientedPixels(image);
+  let w = size.width ?? (size.height ? (size.height * shown.width) / shown.height : shown.width * 0.75);
+  let h = size.height ?? (size.width ? (size.width * shown.height) / shown.width : shown.height * 0.75);
+  const shrink = Math.min(1, available / w, maxHeight / h);
+  return { w: w * shrink, h: h * shrink };
+}
+
+function captionHeight(caption: string, width: number): number {
+  if (!caption) return 0;
+  return wrapRuns([{ text: caption, font: "F4" }], CAPTION_SIZE, width).length * CAPTION_LEADING + 4;
+}
+
 class Layout {
   pages: Item[][] = [[]];
   y = PAGE_HEIGHT - MARGIN;
   images: PdfImage[] = [];
+  floats: Floater[] = [];
   /**
    * The chapter line and the headings under it. `keepWithNext` only reserves a
    * fixed gap, which is shorter than the heading that follows, so a chapter
@@ -569,6 +675,15 @@ class Layout {
   newPage(): void {
     this.pages.push([]);
     this.y = PAGE_HEIGHT - MARGIN;
+    this.hold = null;
+    this.floats = [];
+  }
+
+  /** Drop below every float on this page so the next block uses the full column. */
+  clearFloats(): void {
+    if (this.floats.length === 0) return;
+    for (const floater of this.floats) this.y = Math.min(this.y, floater.bottom);
+    this.floats = [];
     this.hold = null;
   }
 
@@ -603,6 +718,15 @@ class Layout {
   }
 
   text(content: string | Run[], options: TextOptions): void {
+    if (options.besideFloats && this.floats.length > 0) {
+      this.textBesideFloats(content, options);
+      return;
+    }
+    if (!options.besideFloats) this.clearFloats();
+    this.textInColumn(content, options);
+  }
+
+  private textInColumn(content: string | Run[], options: TextOptions): void {
     const indent = options.indent ?? 0;
     const leading = options.leading ?? options.size * 1.35;
     const lines = wrapRuns(runsOf(content, options.font), options.size, TEXT_WIDTH - indent);
@@ -613,18 +737,70 @@ class Layout {
     const cursor = this.y;
     let moved = false;
     for (let index = 0; index < lines.length; index++) {
-      if (this.y - leading < BOTTOM) {
-        this.newPage();
-        moved = true;
-      }
-      this.y -= leading;
-      paintTextLine(this.page, lines[index], options, indent, index, this.y);
+      moved = this.placeColumnLine(lines[index], options, indent, leading, index) || moved;
     }
     this.y -= options.after ?? 0;
     this.hold = nextHold(this.hold, options.keepWithNext, moved, origin, cursor, this.y);
   }
 
+  private placeColumnLine(pieces: Piece[], options: TextOptions, indent: number, leading: number, index: number): boolean {
+    const moved = this.y - leading < BOTTOM;
+    if (moved) this.newPage();
+    this.y -= leading;
+    paintTextLine(this.page, pieces, options, indent, index, this.y);
+    return moved;
+  }
+
+  private textBesideFloats(content: string | Run[], options: TextOptions): void {
+    const indent = options.indent ?? 0;
+    const leading = options.leading ?? options.size * 1.35;
+    this.y -= spaceBefore(options.before, this.page.length > 0);
+    let lineIndex = 0;
+    for (const tokens of tokenize(runsOf(content, options.font))) {
+      lineIndex = this.wrapFloatTokens(tokens, options, indent, leading, lineIndex);
+    }
+    this.y -= options.after ?? 0;
+    this.hold = null;
+  }
+
+  private wrapFloatTokens(tokens: Token[], options: TextOptions, indent: number, leading: number, lineIndex: number): number {
+    let rest = tokens;
+    if (rest.length === 0) {
+      this.placeFloatLine([], options, indent, leading, lineIndex);
+      return lineIndex + 1;
+    }
+    while (rest.length > 0) {
+      const band = this.bandForLine(indent, leading);
+      const taken = takeLine(rest, options.size, band.width);
+      this.placeFloatLine(taken.pieces, options, indent, leading, lineIndex, band.x);
+      rest = taken.rest;
+      lineIndex += 1;
+    }
+    return lineIndex;
+  }
+
+  private bandForLine(indent: number, leading: number): Band {
+    if (this.y - leading < BOTTOM) this.newPage();
+    if (this.floats.length === 0) return { x: MARGIN + indent, width: TEXT_WIDTH - indent };
+    const band = bandBeside(this.floats, indent, this.y, leading);
+    return { x: band.x, width: band.width > 0 ? band.width : TEXT_WIDTH - indent };
+  }
+
+  private placeFloatLine(
+    pieces: Piece[],
+    options: TextOptions,
+    indent: number,
+    leading: number,
+    index: number,
+    x?: number,
+  ): void {
+    this.y -= leading;
+    const at = this.floats.length ? (x ?? MARGIN + indent) : undefined;
+    paintTextLine(this.page, pieces, options, indent, index, this.y, at);
+  }
+
   rule(): void {
+    this.clearFloats();
     this.need(12);
     this.y -= 6;
     this.page.push({ kind: "rule", y: this.y });
@@ -638,6 +814,7 @@ class Layout {
    * The shaded box is drawn once per page, so a long block may split between pages.
    */
   code(source: string, indent: number): void {
+    this.clearFloats();
     const boxX = MARGIN + indent;
     const boxWidth = TEXT_WIDTH - indent;
     const rows = codeRows(source, codeColumns(boxWidth));
@@ -662,30 +839,85 @@ class Layout {
 
   /** Place a picture (never split across pages) with an optional centred caption. */
   figure(image: PdfImage, key: number, size: { width?: number; height?: number }, indent: number, caption: string): void {
+    this.clearFloats();
     const available = TEXT_WIDTH - indent;
-    const shown = orientedPixels(image);
-    const shownWidth = shown.width;
-    const shownHeight = shown.height;
-    const captionLines = caption ? wrapRuns([{ text: caption, font: "F4" }], 9.5, available).length : 0;
-    const captionHeight = captionLines ? captionLines * 9.5 * 1.35 + 4 : 0;
-    const maxHeight = CONTENT_HEIGHT - captionHeight - 12;
+    const capHeight = captionHeight(caption, available);
+    const captionLines = caption ? wrapRuns([{ text: caption, font: "F4" }], CAPTION_SIZE, available).length : 0;
+    const maxHeight = CONTENT_HEIGHT - capHeight - 12;
     // Natural size is 96 pixels to the inch; a picture is never enlarged unless asked.
-    let w = size.width ?? (size.height ? (size.height * shownWidth) / shownHeight : shownWidth * 0.75);
-    let h = size.height ?? (size.width ? (size.width * shownHeight) / shownWidth : shownHeight * 0.75);
-    const shrink = Math.min(1, available / w, maxHeight / h);
-    w *= shrink;
-    h *= shrink;
+    const { w, h } = fittedPicture(image, size, available, maxHeight);
     this.y -= 4;
-    this.need(h + captionHeight + 8, 4);
+    this.need(h + capHeight + 8, 4);
     const x = MARGIN + indent + (available - w) / 2;
     this.y -= h;
     this.page.push({ kind: "image", index: key, x, y: this.y, w, h, orientation: image.orientation });
     this.y -= 4;
     if (captionLines) {
       this.y -= 2;
-      this.text(caption, { font: "F4", size: 9.5, indent, center: true, after: 6 });
+      this.text(caption, { font: "F4", size: CAPTION_SIZE, indent, center: true, after: 6 });
     } else this.y -= 4;
     this.hold = null;
+  }
+
+  /**
+   * A floated picture stays on one page. Following body text wraps beside it.
+   * A float that leaves less than MIN_WRAP points for text is placed as a normal figure.
+   */
+  floatFigure(
+    image: PdfImage,
+    key: number,
+    size: { width?: number; height?: number },
+    indent: number,
+    caption: string,
+    side: PictureFloat,
+  ): void {
+    const available = TEXT_WIDTH - indent;
+    const fitted = fittedPicture(image, size, available, CONTENT_HEIGHT - 12);
+    if (!this.canFloat(fitted.w, indent, side)) {
+      this.figure(image, key, size, indent, caption);
+      return;
+    }
+    this.stackFloat(side);
+    const capHeight = captionHeight(caption, fitted.w);
+    const maxHeight = CONTENT_HEIGHT - capHeight - 12;
+    const { w, h } = fittedPicture(image, size, available, maxHeight);
+    this.y -= 4;
+    this.need(h + capHeight + 8, 4);
+    const top = this.y;
+    const x = side === "left" ? MARGIN + indent : PAGE_WIDTH - MARGIN - w;
+    this.y -= h;
+    this.page.push({ kind: "image", index: key, x, y: this.y, w, h, orientation: image.orientation });
+    this.y -= 4;
+    if (caption) this.paintFloatCaption(caption, x, w);
+    else this.y -= 4;
+    this.floats.push({ side, x, w, top, bottom: this.y });
+    this.y = top;
+    this.hold = null;
+  }
+
+  private canFloat(width: number, indent: number, side: PictureFloat): boolean {
+    const available = TEXT_WIDTH - indent;
+    if (width + FLOAT_GAP + MIN_WRAP > available) return false;
+    const opposite = this.floats.find((floater) => floater.side !== side);
+    if (!opposite) return true;
+    return width + opposite.w + 2 * FLOAT_GAP + MIN_WRAP <= available;
+  }
+
+  private stackFloat(side: PictureFloat): void {
+    for (const floater of this.floats) {
+      if (floater.side === side) this.y = Math.min(this.y, floater.bottom - 4);
+    }
+  }
+
+  private paintFloatCaption(caption: string, x: number, width: number): void {
+    const lines = wrapRuns([{ text: caption, font: "F4" }], CAPTION_SIZE, width);
+    this.y -= 2;
+    for (const line of lines) {
+      this.y -= CAPTION_LEADING;
+      const lineWidth = linePieceWidth(line, CAPTION_SIZE);
+      this.page.push({ kind: "text", pieces: line, size: CAPTION_SIZE, x: x + (width - lineWidth) / 2, y: this.y });
+    }
+    this.y -= 6;
   }
 }
 
@@ -710,24 +942,24 @@ function styled(base: FontKey, bold: boolean, italic: boolean): FontKey {
   return slanted ? "F4" : "F1";
 }
 
-type PictureRef = { src: string; alt: string; width?: number; height?: number };
+type PictureRef = { src: string; alt: string; width?: number; height?: number; float?: PictureFloat };
 type Segment = { runs: Run[] } | { picture: PictureRef; alone: boolean };
 
 const SIZE_UNITS: Record<string, number> = { "": 0.75, px: 0.75, pt: 1, in: 72, cm: 72 / 2.54, mm: 72 / 25.4, em: 11, rem: 11 };
 
-/** The `{width=30% height=2in}` block that may follow a picture, as points. `available` is the line width. */
-function pictureSize(block: string, available: number): { width?: number; height?: number } {
-  const read = (name: string, whole: number): number | undefined => {
-    const found = new RegExp(`(?:^|\\s)${name}=(\\S+)`).exec(block);
-    const parsed = found ? /^([\d.]+)(%|[a-z]*)$/.exec(found[1]) : null;
-    if (!parsed) return undefined;
-    const amount = Number(parsed[1]);
-    if (!Number.isFinite(amount) || amount <= 0) return undefined;
-    if (parsed[2] === "%") return (amount / 100) * whole;
-    const factor = SIZE_UNITS[parsed[2]];
-    return factor === undefined ? undefined : amount * factor;
-  };
-  return { width: read("width", available), height: read("height", CONTENT_HEIGHT) };
+function lengthPoints(value: string | null, whole: number): number | undefined {
+  const parsed = value ? /^([\d.]+)(%|[a-z]*)$/.exec(value) : null;
+  if (!parsed) return undefined;
+  const amount = Number(parsed[1]);
+  if (!Number.isFinite(amount) || amount <= 0) return undefined;
+  if (parsed[2] === "%") return (amount / 100) * whole;
+  const factor = SIZE_UNITS[parsed[2]];
+  return factor === undefined ? undefined : amount * factor;
+}
+
+/** Width and height from a picture attribute block, as points. `available` is the line width. */
+function pictureSize(attrs: { width: string | null; height: string | null }, available: number): { width?: number; height?: number } {
+  return { width: lengthPoints(attrs.width, available), height: lengthPoints(attrs.height, CONTENT_HEIGHT) };
 }
 
 type InlineState = {
@@ -750,15 +982,15 @@ function flushRuns(state: InlineState): void {
 }
 
 function takeImage(child: MdToken, next: MdToken | undefined, available: number): { segment: Segment; skip?: number } {
-  let size: { width?: number; height?: number } = {};
-  const block = next?.type === "text" ? /^\{([^{}]*)\}/.exec(next.content) : null;
-  let skip: number | undefined;
-  if (block) {
-    size = pictureSize(block[1], available);
-    skip = block[0].length;
-  }
-  const picture = { src: String(child.attrGet("src") ?? ""), alt: child.content, ...size };
-  return { segment: { picture, alone: false }, skip };
+  const taken = next?.type === "text" ? takePictureAttrs(next.content) : null;
+  const size = taken ? pictureSize(taken.attrs, available) : {};
+  const picture = {
+    src: String(child.attrGet("src") ?? ""),
+    alt: child.content,
+    ...size,
+    float: taken?.attrs.float ?? undefined,
+  };
+  return { segment: { picture, alone: false }, skip: taken?.length };
 }
 
 function footnoteLabel(meta: { id?: number } | null): string {
@@ -947,7 +1179,12 @@ function placeKnownPicture(state: LayoutState, picture: PictureRef, image: PdfIm
     state.layout.images.push(image);
     state.imageKeys.set(picture.src, key);
   }
-  state.layout.figure(image, key, picture, layoutIndent(state), alone ? picture.alt : "");
+  const caption = alone ? picture.alt : "";
+  if (picture.float) {
+    state.layout.floatFigure(image, key, picture, layoutIndent(state), caption, picture.float);
+    return;
+  }
+  state.layout.figure(image, key, picture, layoutIndent(state), caption);
 }
 
 function warnMissingPicture(state: LayoutState, picture: PictureRef, known: Picture | undefined): void {
@@ -978,6 +1215,7 @@ function layoutParagraph(state: LayoutState, runs: Run[]): void {
     leading: 15,
     after: state.lists.length ? 3 : 8,
     bullet,
+    besideFloats: state.lists.length === 0 && state.quote === 0 && !state.inNotes,
   });
 }
 
