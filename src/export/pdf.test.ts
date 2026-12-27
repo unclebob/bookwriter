@@ -704,9 +704,10 @@ describe("pdf pictures", () => {
 });
 
 function imageBox(pdf: string, index = 0): { w: number; h: number; x: number; y: number } {
-  const match = new RegExp(`q ([\\d.]+) 0 0 ([\\d.]+) ([\\d.]+) ([\\d.]+) cm /Im${index} Do Q`).exec(pdf);
-  expect(match).not.toBeNull();
-  return { w: Number(match![1]), h: Number(match![2]), x: Number(match![3]), y: Number(match![4]) };
+  const matches = [...pdf.matchAll(/q ([\d.]+) 0 0 ([\d.]+) ([\d.]+) ([\d.]+) cm \/Im\d+ Do Q/g)];
+  expect(matches[index]).toBeTruthy();
+  const match = matches[index];
+  return { w: Number(match[1]), h: Number(match[2]), x: Number(match[3]), y: Number(match[4]) };
 }
 
 function textLines(pdf: string): { x: number; y: number; text: string }[] {
@@ -900,6 +901,126 @@ describe("pdf floated pictures", () => {
       expect(pages[1]).toContain("/Im0 Do");
       expect(pages[2]).toContain("river");
       expect(pages[2]).not.toContain("/Im0 Do");
+    });
+  });
+
+  it("keeps every wrapped word, including the line after a split long word", async () => {
+    await withBook({ "bridge.jpg": makeJpeg(400, 200) }, async (root) => {
+      const words = "The river ran under the old stones and the carts went over them every market day while the mill wheel turned. ";
+      const md = `![Bridge](bridge.jpg){width=40% float=left}\n\n${words.repeat(3)}\n`;
+      const { pdf } = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      const lines = textLines(pdf).filter((line) => /river|over|turned|market|wheel/.test(line.text));
+      expect(lines[0].text).toBe("The river ran under the old stones and the carts went");
+      expect(lines[1].text).toBe("over them every market day while the mill wheel");
+
+      const tight = `${Array.from({ length: 19 }, () => "nn").join(" ")} . next`;
+      const tightMd = `![Bridge](bridge.jpg){width=35% float=left}\n\n${tight}\n`;
+      const tightPdf = markdownToPdf(tightMd, "", await loadPictures(nodeFs(), root, tightMd)).pdf;
+      expect(lineContaining(tightPdf, "nn nn")!.text.endsWith("nn .")).toBe(true);
+      expect(lineContaining(tightPdf, "next")!.text).toBe("next");
+      expect(lines.map((line) => line.text).join(" ")).toBe(words.repeat(3).trim());
+
+      const right = `![Bridge](bridge.jpg){width=40% float=right}\n\n${words.repeat(2)}\n`;
+      const rightPdf = markdownToPdf(right, "", await loadPictures(nodeFs(), root, right)).pdf;
+      expect(lineContaining(rightPdf, "The river")!.text).toBe("The river ran under the old stones and the carts went");
+
+      const long = "Wideword".repeat(20);
+      const split = `![Bridge](bridge.jpg){width=40% float=left}\n\nStart ${long} end.\n`;
+      const splitPdf = markdownToPdf(split, "", await loadPictures(nodeFs(), root, split)).pdf;
+      const bits = textLines(splitPdf)
+        .map((line) => line.text)
+        .filter((text) => text === "Start" || text.includes("Wide") || text.includes("word") || text.includes("end."));
+      expect(bits.join("").replace(/ /g, "")).toBe(`Start${long}end.`);
+      expect(bits[0]).toBe("Start");
+      expect(bits[bits.length - 1].endsWith(" end.")).toBe(true);
+    });
+  });
+
+  it("sizes a float from height alone and keeps a left float inside a list indented", async () => {
+    await withBook({ "bridge.jpg": makeJpeg(200, 100) }, async (root) => {
+      const sized = "![Bridge](bridge.jpg){height=2in float=left}\n\nBeside the tall measure.\n";
+      const sizedPdf = markdownToPdf(sized, "", await loadPictures(nodeFs(), root, sized)).pdf;
+      const sizedBox = imageBox(sizedPdf);
+      expect(sizedBox.h).toBeCloseTo(144, 0);
+      expect(sizedBox.w).toBeCloseTo(288, 0);
+      expect(sizedBox.x).toBeCloseTo(72, 0);
+
+      const listed = "- ![Cap](bridge.jpg){width=30% float=left}\n";
+      const listedPdf = markdownToPdf(listed, "", await loadPictures(nodeFs(), root, listed)).pdf;
+      expect(imageBox(listedPdf).x).toBeCloseTo(94, 0);
+    });
+  });
+
+  it("centres a caption on its float and stacks the next float below that caption", async () => {
+    await withBook({ "bridge.jpg": makeJpeg(200, 100) }, async (root) => {
+      const md = "![One](bridge.jpg){width=30% float=left}\n\n![Two](bridge.jpg){width=30% float=left}\n\nBeside both.\n";
+      const { pdf } = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      const first = imageBox(pdf, 0);
+      const second = imageBox(pdf, 1);
+      const one = placed(pdf, "One");
+      const two = placed(pdf, "Two");
+      expect(one).not.toBeNull();
+      expect(two).not.toBeNull();
+      expect(Number(one!.x)).toBeGreaterThan(first.x + 20);
+      expect(Number(one!.x)).toBeLessThan(first.x + first.w / 2);
+      expect(Number(two!.x)).toBeGreaterThan(second.x + 20);
+      expect(Number(two!.x)).toBeLessThan(second.x + second.w / 2);
+      expect(second.y + second.h).toBeLessThan(Number(one!.y) - 8);
+    });
+  });
+
+  it("keeps a tall captioned picture and its caption on the page", async () => {
+    await withBook({ "tall.jpg": makeJpeg(80, 2400) }, async (root) => {
+      const plain = "![Tall caption here](tall.jpg)\n\nAfter.\n";
+      const plainPdf = markdownToPdf(plain, "", await loadPictures(nodeFs(), root, plain)).pdf;
+      const plainBox = imageBox(plainPdf);
+      const plainCaption = placed(plainPdf, "Tall caption here");
+      expect(plainBox.h).toBeLessThan(630);
+      expect(plainBox.y).toBeGreaterThanOrEqual(72);
+      expect(Number(plainCaption!.y)).toBeGreaterThanOrEqual(72);
+
+      const floated = "![Tall caption here](tall.jpg){width=40% float=left}\n\nBeside.\n";
+      const floatedPdf = markdownToPdf(floated, "", await loadPictures(nodeFs(), root, floated)).pdf;
+      const floatedBox = imageBox(floatedPdf);
+      const lastCaption = lineContaining(floatedPdf, "here");
+      expect(floatedBox.y).toBeGreaterThanOrEqual(72);
+      expect(lastCaption!.y).toBeGreaterThanOrEqual(72);
+      expect(lastCaption!.x).toBeGreaterThanOrEqual(floatedBox.x - 1);
+    });
+  });
+
+  it("wraps a list item inside the indented column", () => {
+    const { pdf } = markdownToPdf(
+      "- a list item with enough words that the line must wrap before the right margin of the indented column because the item is long enough to need two lines of text here.\n",
+    );
+    const first = lineContaining(pdf, "a list item");
+    const second = lineContaining(pdf, "column because");
+    expect(first?.text.endsWith("indented")).toBe(true);
+    expect(second?.text.startsWith("column because")).toBe(true);
+    expect(first?.x).toBe(94);
+  });
+
+  it("keeps wrapped lines above the bottom margin on the page after a float", async () => {
+    await withBook({ "bridge.jpg": makeJpeg(200, 80) }, async (root) => {
+      const words = "The river ran under the old stones and the carts went over them every market day. ";
+      const md = `![Bridge](bridge.jpg){width=30% float=left}\n\n${words.repeat(80)}\n`;
+      const result = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      expect(result.pages).toBeGreaterThan(1);
+      const later = textLines(result.pdf).filter((line) => line.text.includes("river") || line.text.includes("market"));
+      expect(later.every((line) => line.y >= 72)).toBe(true);
+    });
+  });
+
+  it("returns uncaptioned float text to full width once the picture ends", async () => {
+    await withBook({ "bridge.jpg": makeJpeg(200, 80) }, async (root) => {
+      const words = "The river ran under the old stones and the carts went over them every market day. ";
+      const md = `![B](bridge.jpg){width=35% float=left} ${words.repeat(4)}\n`;
+      const { pdf } = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md));
+      const image = imageBox(pdf);
+      const body = textLines(pdf).filter((line) => /river|market|stones/.test(line.text));
+      expect(body.some((line) => line.x > image.x + image.w)).toBe(true);
+      expect(body[body.length - 1].x).toBe(72);
+      expect(body.filter((line) => line.x > image.x + image.w).length).toBeGreaterThan(2);
     });
   });
 

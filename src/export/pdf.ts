@@ -752,51 +752,34 @@ class Layout {
   }
 
   private textBesideFloats(content: string | Run[], options: TextOptions): void {
-    const indent = options.indent ?? 0;
     const leading = options.leading ?? options.size * 1.35;
     this.y -= spaceBefore(options.before, this.page.length > 0);
-    let lineIndex = 0;
-    for (const tokens of tokenize(runsOf(content, options.font))) {
-      lineIndex = this.wrapFloatTokens(tokens, options, indent, leading, lineIndex);
-    }
+    for (const tokens of tokenize(runsOf(content, options.font))) this.wrapFloatTokens(tokens, options, leading);
     this.y -= options.after ?? 0;
     this.hold = null;
   }
 
-  private wrapFloatTokens(tokens: Token[], options: TextOptions, indent: number, leading: number, lineIndex: number): number {
+  private wrapFloatTokens(tokens: Token[], options: TextOptions, leading: number): void {
     let rest = tokens;
-    if (rest.length === 0) {
-      this.placeFloatLine([], options, indent, leading, lineIndex);
-      return lineIndex + 1;
-    }
     while (rest.length > 0) {
-      const band = this.bandForLine(indent, leading);
+      const band = this.bandForLine(leading);
       const taken = takeLine(rest, options.size, band.width);
-      this.placeFloatLine(taken.pieces, options, indent, leading, lineIndex, band.x);
+      this.placeFloatLine(taken.pieces, options, leading, band.x);
       rest = taken.rest;
-      lineIndex += 1;
     }
-    return lineIndex;
   }
 
-  private bandForLine(indent: number, leading: number): Band {
+  private bandForLine(leading: number): Band {
     if (this.y - leading < BOTTOM) this.newPage();
-    if (this.floats.length === 0) return { x: MARGIN + indent, width: TEXT_WIDTH - indent };
-    const band = bandBeside(this.floats, indent, this.y, leading);
-    return { x: band.x, width: band.width > 0 ? band.width : TEXT_WIDTH - indent };
+    if (this.floats.length === 0) return { x: MARGIN, width: TEXT_WIDTH };
+    const band = bandBeside(this.floats, 0, this.y, leading);
+    return { x: band.x, width: band.width > 0 ? band.width : TEXT_WIDTH };
   }
 
-  private placeFloatLine(
-    pieces: Piece[],
-    options: TextOptions,
-    indent: number,
-    leading: number,
-    index: number,
-    x?: number,
-  ): void {
+  private placeFloatLine(pieces: Piece[], options: TextOptions, leading: number, x: number): void {
     this.y -= leading;
-    const at = this.floats.length ? (x ?? MARGIN + indent) : undefined;
-    paintTextLine(this.page, pieces, options, indent, index, this.y, at);
+    const at = this.floats.length ? x : MARGIN;
+    paintTextLine(this.page, pieces, options, 0, 0, this.y, at);
   }
 
   rule(): void {
