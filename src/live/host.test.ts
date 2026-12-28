@@ -107,4 +107,15 @@ describe("bridge host", () => {
     expect(frames[1].state).toBeNull();
     expect(frames[2].state).toBe(next);
   });
+
+  it("reads the later visit when a section was left more than once", () => {
+    const earlier = EditorState.create({ doc: "earlier visit" });
+    const later = EditorState.create({ doc: "later visit" });
+    const frames: ParkedFrame[] = [
+      { id: "inward", state: earlier },
+      { id: "other", state: EditorState.create({ doc: "other" }) },
+      { id: "inward", state: later },
+    ];
+    expect(parkedStateIn(frames, "inward")).toBe(later);
+  });
 });

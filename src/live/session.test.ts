@@ -11,6 +11,7 @@ import { serializeSection, type Header, type TreeNode } from "../internals/model
 import { nodeFs } from "../nodeFs";
 import { contentHash } from "./hash";
 import { headerHistory } from "./headerHistory";
+import { parkedStateIn, writeParkedState, type ParkedFrame } from "./host";
 import { answer, type LiveHost, type ToolResult } from "./session";
 
 const header: Header = {
@@ -1155,5 +1156,145 @@ describe("live manuscript", () => {
       await answer(closed.host, { method: "archive_node", params: { node_id: "inward", label: "fallback" } }),
     );
     expect(await readFile(join(root, archived.file_path), "utf8")).toContain("Memory.");
+  });
+
+  it("reads the current text of a chapter that is not open after an earlier visit", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bookwriter-revisit-"));
+    const fs = nodeFs();
+    const alphaHeader = { ...header, id: "alpha", title: "alpha" };
+    const betaHeader = { ...header, id: "beta", title: "beta" };
+    const alpha = node(root, "Saved later.\n", "alpha", "010");
+    const beta = node(root, "Chapter B.\n", "beta", "020");
+    await fs.mkdir(`${root}/manuscript`);
+    await fs.writeText(`${root}/manuscript/010-alpha.md`, serializeSection(alphaHeader, "Saved later.\n"));
+    await fs.writeText(`${root}/manuscript/020-beta.md`, serializeSection(betaHeader, "Chapter B.\n"));
+    const frames: ParkedFrame[] = [
+      { id: "alpha", state: EditorState.create({ doc: "Earlier visit.\n", extensions: [history()] }) },
+      { id: "beta", state: EditorState.create({ doc: "Chapter B.\n" }) },
+      { id: "alpha", state: EditorState.create({ doc: "Saved later.\n", extensions: [history()] }) },
+    ];
+    const written: string[] = [];
+    const { host } = hostFor({
+      root,
+      nodes: [alpha, beta],
+      view: viewOf("Chapter B.\n", 0),
+      openId: "beta",
+      editorId: "beta",
+      editing: true,
+      fs,
+      save: async () => {
+        written.push(alpha.body);
+        await fs.writeText(`${root}/manuscript/010-alpha.md`, serializeSection(alpha.header, alpha.body));
+        return { saved: ["alpha"], dirty: false };
+      },
+    });
+    host.parkedState = (id) => parkedStateIn(frames, id);
+    host.setParkedState = (id, state) => writeParkedState(frames, id, state);
+
+    const read = ok<{ body: string; hash: string; dirty: boolean }>(
+      await answer(host, { method: "read_node", params: { node_id: "alpha" } }),
+    );
+    expect(read.body).toBe("Saved later.\n");
+    expect(read.hash).toBe(hashOf("Saved later.\n", alphaHeader));
+    expect(read.dirty).toBe(false);
+
+    const listed = ok<{ nodes: Array<{ node_id: string; word_count: number }> }>(
+      await answer(host, { method: "list_nodes" }),
+    );
+    expect(listed.nodes.find((item) => item.node_id === "alpha")?.word_count).toBe(2);
+
+    const currentHits = ok<{ hits: Array<{ snippet: string }> }>(
+      await answer(host, { method: "search_book", params: { query: "Saved later" } }),
+    );
+    expect(currentHits.hits.map((hit) => hit.snippet)).toEqual(["Saved later."]);
+    const staleHits = ok<{ hits: unknown[] }>(
+      await answer(host, { method: "search_book", params: { query: "Earlier visit" } }),
+    );
+    expect(staleHits.hits).toEqual([]);
+
+    const archived = ok<{ file_path: string }>(
+      await answer(host, { method: "archive_node", params: { node_id: "alpha", label: "current" } }),
+    );
+    expect(await readFile(join(root, archived.file_path), "utf8")).toContain("Saved later.");
+    expect(await readFile(join(root, archived.file_path), "utf8")).not.toContain("Earlier visit.");
+
+    const staleEdit = await answer(host, {
+      method: "edit_node",
+      params: {
+        node_id: "alpha",
+        expected_hash: hashOf("Earlier visit.\n", alphaHeader),
+        body: "From stale.\n",
+      },
+    });
+    expect(staleEdit.ok).toBe(false);
+    if (!staleEdit.ok) expect(staleEdit.error.code).toBe("conflict");
+    expect(alpha.body).toBe("Saved later.\n");
+
+    ok(
+      await answer(host, {
+        method: "edit_node",
+        params: {
+          node_id: "alpha",
+          expected_hash: read.hash,
+          edits: [{ search: "later", replace: "again" }],
+        },
+      }),
+    );
+    expect(alpha.body).toBe("Saved again.\n");
+    expect(frames[0].state?.doc.toString()).toBe("Saved again.\n");
+    expect(frames[2].state?.doc.toString()).toBe("Saved again.\n");
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const parkedView = new EditorView({ parent, state: frames[2].state });
+    expect(undo(parkedView)).toBe(true);
+    expect(parkedView.state.doc.toString()).toBe("Saved later.\n");
+
+    ok(await answer(host, { method: "save", params: { node_id: "alpha" } }));
+    expect(written).toEqual(["Saved again.\n"]);
+    expect(await readFile(join(root, "manuscript", "010-alpha.md"), "utf8")).toContain("Saved again.");
+    expect(await readFile(join(root, "manuscript", "010-alpha.md"), "utf8")).not.toContain("Earlier visit.");
+    expect(await readFile(join(root, "manuscript", "010-alpha.md"), "utf8")).not.toContain("From stale.");
+  });
+
+  it("reads a reading-view edit after an older prose visit left a parked snapshot", async () => {
+    const root = "/books/trial";
+    const alpha = node(root, "Reading edit.\n", "alpha", "010");
+    const beta = node(root, "Chapter B.\n", "beta", "020");
+    const frames: ParkedFrame[] = [
+      { id: "alpha", state: EditorState.create({ doc: "Earlier prose.\n" }) },
+      { id: "alpha", state: null },
+    ];
+    const { host } = hostFor({
+      root,
+      nodes: [alpha, beta],
+      view: viewOf("Chapter B.\n", 0),
+      openId: "beta",
+      editorId: "beta",
+      editing: true,
+    });
+    host.parkedState = (id) => parkedStateIn(frames, id);
+    const read = ok<{ body: string; dirty: boolean }>(
+      await answer(host, { method: "read_node", params: { node_id: "alpha" } }),
+    );
+    expect(read.body).toBe("Reading edit.\n");
+    expect(read.dirty).toBe(false);
+  });
+
+  it("reads unsaved parked text from the chapter body after leaving it", async () => {
+    const alpha = node("/books/trial", "Unsaved parked.\n", "alpha", "010");
+    const beta = node("/books/trial", "Chapter B.\n", "beta", "020");
+    const { host } = hostFor({
+      nodes: [alpha, beta],
+      view: viewOf("Chapter B.\n", 0),
+      openId: "beta",
+      editorId: "beta",
+      editing: true,
+      dirty: ["alpha"],
+    });
+    const read = ok<{ body: string; dirty: boolean }>(
+      await answer(host, { method: "read_node", params: { node_id: "alpha" } }),
+    );
+    expect(read.body).toBe("Unsaved parked.\n");
+    expect(read.dirty).toBe(true);
   });
 });
