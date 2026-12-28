@@ -485,8 +485,6 @@ async function exists(fs: Fs, path: string): Promise<boolean> {
 
 function bodyOf(host: LiveHost, node: TreeNode): string {
   if (editingThis(host, node)) return host.view!.state.doc.toString();
-  const parked = host.parkedState(node.header.id);
-  if (parked) return parked.doc.toString();
   return node.body;
 }
 

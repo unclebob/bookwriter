@@ -82,10 +82,11 @@ export function saveReport(
 }
 
 export function parkedStateIn(frames: readonly ParkedFrame[], id: string): EditorState | null {
+  let found: EditorState | null = null;
   for (const frame of frames) {
-    if (frameHolds(frame, id)) return frame.state;
+    if (frameHolds(frame, id)) found = frame.state;
   }
-  return null;
+  return found;
 }
 
 export function writeParkedState(frames: ParkedFrame[], id: string, state: EditorState): void {

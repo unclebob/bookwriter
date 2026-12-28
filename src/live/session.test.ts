@@ -268,7 +268,7 @@ describe("live manuscript edges", () => {
   it("archives the parked buffer, a clean editor, and a second copy", async () => {
     const root = await mkdtemp(join(tmpdir(), "bookwriter-edge-"));
     const fs = nodeFs();
-    const section = node(root, "Memory.\n");
+    const section = node(root, "Parked live.");
     await fs.mkdir(`${root}/manuscript`);
     await fs.writeText(`${root}/manuscript/010-inward.md`, serializeSection(header, "Disk.\n"));
     const parked = new Map<string, EditorState>();
@@ -1245,7 +1245,7 @@ describe("live manuscript", () => {
     expect(frames[2].state?.doc.toString()).toBe("Saved again.\n");
     const parent = document.createElement("div");
     document.body.appendChild(parent);
-    const parkedView = new EditorView({ parent, state: frames[2].state });
+    const parkedView = new EditorView({ parent, state: frames[2].state! });
     expect(undo(parkedView)).toBe(true);
     expect(parkedView.state.doc.toString()).toBe("Saved later.\n");
 
