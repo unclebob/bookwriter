@@ -53,9 +53,16 @@ function allowedSections(root: HTMLElement, range: Range): boolean {
   const endSection = sectionOf(range.endContainer);
   if (!startSection || !endSection) return false;
   if (startSection === endSection) return true;
+  if (followingSection(startSection) !== endSection) return false;
   if (!atSectionStart(endSection, range.endContainer, range.endOffset)) return false;
   const block = blockOf(root, range.startContainer);
   return block != null && coversBlock(range, block);
+}
+
+function followingSection(section: HTMLElement): HTMLElement | null {
+  let node = section.nextElementSibling;
+  while (node && !node.matches("section[data-id]")) node = node.nextElementSibling;
+  return node instanceof HTMLElement ? node : null;
 }
 
 function mappedEnd(root: HTMLElement, range: Range, body: string): number | null {
@@ -79,10 +86,42 @@ function coverBlocks(
   start: number,
   end: number,
 ): { from: number; to: number } {
+  if (range.collapsed) return ordered(start, end);
   const block = blockOf(root, range.startContainer);
   if (!block || !coversBlock(range, block)) return ordered(start, end);
-  if (endsInsideBlock(range, block)) return ordered(blockStart(body, block), end);
+  if (!endsAtFollowingBoundary(range, block)) return ordered(blockStart(body, block), end);
   return ordered(blockStart(body, block), separatorEnd(body, block));
+}
+
+function endsAtFollowingBoundary(range: Range, block: HTMLElement): boolean {
+  if (block.contains(range.endContainer)) return true;
+  const next = followingBlock(block);
+  if (next) return startsAt(range, next);
+  return atNextSectionBoundary(range, block);
+}
+
+function followingBlock(block: HTMLElement): HTMLElement | null {
+  const section = sectionOf(block);
+  if (!section) return null;
+  const found = [...section.querySelectorAll<HTMLElement>("[data-line]")].find((candidate) => follows(block, candidate));
+  if (!found) return null;
+  return found;
+}
+
+function follows(block: HTMLElement, candidate: HTMLElement): boolean {
+  return (block.compareDocumentPosition(candidate) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
+function startsAt(range: Range, block: Element): boolean {
+  if (!block.contains(range.endContainer)) return false;
+  const lead = block.ownerDocument.createRange();
+  lead.selectNodeContents(block);
+  lead.setEnd(range.endContainer, range.endOffset);
+  return lead.toString().length === 0;
+}
+
+function atNextSectionBoundary(range: Range, block: HTMLElement): boolean {
+  return sectionOf(range.endContainer) !== sectionOf(block);
 }
 
 function endsInsideBlock(range: Range, block: Element): boolean {

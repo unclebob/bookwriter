@@ -677,6 +677,149 @@ describe("caret mapping edges", () => {
   });
 });
 
+describe("multi-block drag and collapsed carets", () => {
+  const THREE = "Paragraph one.\n\nParagraph two.\n\nParagraph three.\n";
+
+  it("deletes from the start of the first paragraph through the third", () => {
+    const root = mount(THREE);
+    const selection = drag(root, paragraph(root, "Paragraph one"), 0, lastText(paragraph(root, "Paragraph three")), lastText(paragraph(root, "Paragraph three")).length);
+    const offsets = selectionOffsets(root, selection, THREE);
+    expect(THREE.slice(offsets!.from, offsets!.to)).toContain("Paragraph one.");
+    expect(THREE.slice(offsets!.from, offsets!.to)).toContain("Paragraph two.");
+    expect(THREE.slice(offsets!.from, offsets!.to)).toContain("Paragraph three.");
+  });
+
+  it("keeps a drag that starts in paragraph one and ends inside paragraph two", () => {
+    const root = mount(THREE);
+    const second = lastText(paragraph(root, "Paragraph two"));
+    const selection = drag(root, paragraph(root, "Paragraph one"), 0, second, 4);
+    const offsets = selectionOffsets(root, selection, THREE);
+    const slice = THREE.slice(offsets!.from, offsets!.to);
+    expect(slice).toContain("Paragraph one.");
+    expect(slice).toContain("Para");
+    expect(slice).not.toContain("Paragraph three.");
+    expect(offsets!.to).toBeGreaterThan(THREE.indexOf("Paragraph two."));
+  });
+
+  it("triple-clicking the second paragraph leaves the first and the third", () => {
+    const root = mount(THREE);
+    const next = edit(root, THREE, paragraph(root, "Paragraph two"), "backspace");
+    expect(next).toContain("Paragraph one.");
+    expect(next).not.toContain("Paragraph two.");
+    expect(next).toContain("Paragraph three.");
+    const hidden = "Paragraph one.\n\nParagraph two.\n\n[^1]: hidden note\n\nParagraph three.\n";
+    const hiddenRoot = mount(hidden);
+    const kept = edit(hiddenRoot, hidden, paragraph(hiddenRoot, "Paragraph two"), "backspace");
+    expect(kept).toContain("Paragraph one.");
+    expect(kept).toContain("[^1]: hidden note");
+    expect(kept).toContain("Paragraph three.");
+    expect(kept).not.toContain("Paragraph two.");
+  });
+
+  it("stops a drag that ends at the start of the third paragraph", () => {
+    const root = mount(THREE);
+    const third = paragraph(root, "Paragraph three");
+    const selection = drag(root, paragraph(root, "Paragraph one"), 0, firstText(third), 0);
+    const offsets = selectionOffsets(root, selection, THREE);
+    const slice = THREE.slice(offsets!.from, offsets!.to);
+    expect(slice).toContain("Paragraph one.");
+    expect(slice).toContain("Paragraph two.");
+    expect(slice).not.toContain("Paragraph three.");
+  });
+
+  it("does not expand a collapsed caret on an image-only paragraph", () => {
+    const body = "![Bridge](images/bridge.jpg)\n\nAfter.\n";
+    const root = mount(body);
+    const para = root.querySelector("p[data-line]")!;
+    const selection = root.ownerDocument!.getSelection()!;
+    selection.collapse(para, 0);
+    const offsets = selectionOffsets(root, selection, body);
+    expect(offsets?.from).toBe(offsets?.to);
+    const range = rangeForEdit(body, offsets!.from, offsets!.to, "insert");
+    const next = applyRenderedInput(body, range.from, range.to, { kind: "insert", text: "Hi" });
+    expect(next.body).toContain("![Bridge](images/bridge.jpg)");
+  });
+
+  it("does not expand a collapsed caret in a slot inside a block", () => {
+    const body = "Hello.\n";
+    const root = mount(body);
+    const para = paragraph(root, "Hello");
+    const slot = document.createElement("span");
+    slot.className = "caret-slot";
+    slot.dataset.src = "6";
+    slot.append(document.createElement("br"));
+    para.append(slot);
+    const selection = root.ownerDocument!.getSelection()!;
+    selection.collapse(slot, 0);
+    const offsets = selectionOffsets(root, selection, body);
+    expect(offsets).toEqual({ from: 6, to: 6, anchor: 6, head: 6 });
+    const next = applyRenderedInput(body, offsets!.from, offsets!.to, { kind: "insert", text: "!" });
+    expect(next.body).toContain("Hello.");
+  });
+
+  it("keeps hidden source after the last paragraph of a section", () => {
+    const alphaBody = "Last paragraph of alpha section.\n\n[^1]: hidden note\n";
+    const root = readingRoot(alphaBody, "First paragraph of beta section.\n");
+    const para = root.querySelector("section[data-id='alpha'] p[data-line]");
+    const beta = root.querySelector("section[data-id='beta']");
+    if (!para || !beta) throw new Error("missing reading nodes");
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(firstText(para), 0);
+    range.setEnd(beta, 0);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const offsets = selectionOffsets(root, selection, alphaBody);
+    expect(alphaBody.slice(offsets!.from, offsets!.to)).not.toContain("[^1]");
+    expect(offsets?.to).toBe(alphaBody.indexOf("[^1]"));
+  });
+
+  it("refuses a selection that spans an intermediate section", () => {
+    const alphaBody = "Alpha paragraph stays.\n";
+    const root = threeSectionRoot(alphaBody, "Beta paragraph stays.\n", "Gamma paragraph stays.\n");
+    const alphaText = firstText(root.querySelector("section[data-id='alpha'] p[data-line]")!);
+    const gamma = root.querySelector("section[data-id='gamma']")!;
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(alphaText, 0);
+    range.setEnd(gamma, 0);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    expect(selectionOffsets(root, selection, alphaBody)).toBeNull();
+  });
+});
+
+function drag(root: HTMLElement, startBlock: Element, startOffset: number, endNode: Node, endOffset: number): Selection {
+  const selection = root.ownerDocument!.getSelection()!;
+  const range = root.ownerDocument!.createRange();
+  range.setStart(firstText(startBlock), startOffset);
+  range.setEnd(endNode, endOffset);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  return selection;
+}
+
+function threeSectionRoot(alphaBody: string, betaBody: string, gammaBody: string): HTMLElement {
+  const child = (id: string, title: string, body: string): TreeNode => ({
+    ...section(body),
+    header: { id, title, synopsis: "", status: "draft", role: "body", unit: "text" },
+  });
+  const group: TreeNode = {
+    kind: "group",
+    header: { id: "group", title: "Group", synopsis: "", status: "draft", role: "body", unit: "chapter" },
+    body: "",
+    prefix: "020",
+    slug: "group",
+    dir: "",
+    entryName: "_index.md",
+    children: [child("alpha", "Alpha", alphaBody), child("beta", "Beta", betaBody), child("gamma", "Gamma", gammaBody)],
+  };
+  const root = document.createElement("article");
+  root.innerHTML = renderGroup(group).html;
+  document.body.replaceChildren(root);
+  return root;
+}
+
 function readingRoot(alphaBody: string, betaBody: string): HTMLElement {
   const alpha: TreeNode = {
     ...section(alphaBody),
