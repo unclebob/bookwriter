@@ -131,7 +131,7 @@ describe("rendered caret mapping", () => {
     const index = [...sectionEl.childNodes].indexOf(para);
     const from = mapped(root, firstText(para), 0);
     const to = mapped(root, sectionEl, index + 1);
-    expect(BODY.slice(from, to)).toBe("She went away through the crowd.\n");
+    expect(BODY.slice(from, to)).toBe("She went away through the crowd.");
     const deleted = applyRenderedInput(BODY, from, to, { kind: "delete", word: false });
     expect(deleted.body).toContain(DIALOGUE);
     expect(deleted.body).not.toContain("She went away");
@@ -154,5 +154,48 @@ describe("rendered caret mapping", () => {
     expect(sourceAtPoint(root, title.firstChild, 0)).toBeNull();
     expect(sourceAtPoint(root, number.firstChild, 0)).toBeNull();
     expect(sourceAtPoint(root, title, 0)).toBeNull();
+  });
+
+  it("returns null for a missing node, a point outside the pane, and a non-finite offset stays at the start", () => {
+    const root = mount(BODY);
+    const text = firstText(paragraph(root, "today"));
+    expect(sourceAtPoint(root, null, 0)).toBeNull();
+    expect(sourceAtPoint(root, document.body, 0)).toBeNull();
+    expect(sourceAtPoint(root, text, Number.NaN)).toBe(BODY.indexOf(DIALOGUE));
+  });
+
+  it("maps a point on the run element itself and a caret slot", () => {
+    const root = mount(BODY);
+    const para = paragraph(root, "today");
+    const span = para.querySelector("[data-src]");
+    if (!(span instanceof HTMLElement)) throw new Error("missing run");
+    expect(sourceAtPoint(root, span, 0)).toBe(BODY.indexOf(DIALOGUE));
+    expect(sourceAtPoint(root, span, span.childNodes.length)).toBe(BODY.indexOf(DIALOGUE) + DIALOGUE.length);
+    const slot = document.createElement("p");
+    slot.className = "caret-slot";
+    slot.dataset.src = "12";
+    slot.append(document.createElement("br"));
+    para.after(slot);
+    expect(sourceAtPoint(root, slot, 0)).toBe(12);
+  });
+
+  it("maps a scene break with no visible run to the surrounding source", () => {
+    const body = "Before the break.\n\n---\n\nAfter the break.\n";
+    const root = mount(body);
+    const rule = root.querySelector("hr");
+    if (!rule) throw new Error("missing rule");
+    const at = sourceAtPoint(root, rule, 0);
+    expect(at).not.toBeNull();
+    expect(body.slice(at ?? 0)).toContain("After the break.");
+  });
+
+  it("maps a point on the section between paragraphs", () => {
+    const root = mount(BODY);
+    const sectionEl = root.querySelector("section[data-id]");
+    const para = paragraph(root, "today");
+    if (!sectionEl) throw new Error("missing section");
+    const index = [...sectionEl.childNodes].indexOf(para);
+    const at = sourceAtPoint(root, sectionEl, index);
+    expect(at).toBe(BODY.indexOf(DIALOGUE));
   });
 });
