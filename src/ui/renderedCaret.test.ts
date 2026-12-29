@@ -329,8 +329,8 @@ describe("triple-click keeps neighboring source", () => {
     selection.setBaseAndExtent(text, 6, text, 2);
     const backward = selectionOffsets(root, selection, BODY);
     expect(BODY.slice(backward!.from, backward!.to)).toBe(DIALOGUE.slice(2, 6));
-    expect(backward!.anchor).not.toBe(backward!.head);
-    expect([backward!.anchor, backward!.head].sort((a, b) => a - b)).toEqual([backward!.from, backward!.to]);
+    expect(backward!.anchor).toBe(backward!.to);
+    expect(backward!.head).toBe(backward!.from);
     selection.collapse(text, 0);
     const caret = selectionOffsets(root, selection, BODY);
     expect(caret).toEqual({ from: BODY.indexOf(DIALOGUE), to: BODY.indexOf(DIALOGUE), anchor: BODY.indexOf(DIALOGUE), head: BODY.indexOf(DIALOGUE) });
@@ -359,3 +359,345 @@ describe("triple-click keeps neighboring source", () => {
     expect(sourceAtPoint(root, tail, tail.length, body)).toBe(body.indexOf("world.") + "world.".length);
   });
 });
+
+describe("reading view and hidden source", () => {
+  it("refuses a drag that ends inside the next section's text", () => {
+    const alphaBody = "Alpha paragraph stays.\n";
+    const root = readingRoot(alphaBody, "Beta paragraph stays.\n");
+    const alphaText = firstText(root.querySelector("section[data-id='alpha'] p[data-line]")!);
+    const betaText = firstText(root.querySelector("section[data-id='beta'] p[data-line]")!);
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(alphaText, 0);
+    range.setEnd(betaText, 4);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    expect(selectionOffsets(root, selection, alphaBody)).toBeNull();
+  });
+
+  it("keeps a hidden footnote definition between two paragraphs", () => {
+    const body = "Para one.\n\n[^1]: hidden note\n\nPara two.\n";
+    const root = mount(body);
+    const para = paragraph(root, "Para one");
+    const offsets = selectionOffsets(root, selectTriple(root, para), body);
+    expect(offsets?.to).toBe(body.indexOf("[^1]"));
+    const next = edit(root, body, para, "backspace");
+    expect(next).toContain("[^1]: hidden note");
+    expect(next).toContain("Para two.");
+    expect(next).not.toContain("Para one.");
+  });
+
+  it("does not expand a partial selection just because its text repeats the block", () => {
+    const body = "No.\n\nHe said No. twice.\n";
+    const root = mount(body);
+    const second = paragraph(root, "twice");
+    const text = firstText(second);
+    const start = text.data.indexOf("No.");
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(text, start);
+    range.setEnd(text, start + 3);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const offsets = selectionOffsets(root, selection, body);
+    expect(body.slice(offsets!.from, offsets!.to)).toBe("No.");
+    expect(offsets!.from).toBe(body.indexOf("He said No.") + "He said ".length);
+  });
+
+  it("deletes a triple-clicked list item and a quoted paragraph without the markers of the next block", () => {
+    const list = "- item one\n- item two\n";
+    const listRoot = mount(list);
+    const item = [...listRoot.querySelectorAll("li")].find((node) => node.textContent?.includes("item one"));
+    if (!item) throw new Error("missing item");
+    const afterItem = edit(listRoot, list, item, "backspace");
+    expect(afterItem).toContain("- item two");
+    expect(afterItem).not.toContain("item one");
+
+    const quote = "> quoted line\n>\n> second line\n";
+    const quoteRoot = mount(quote);
+    const quoted = paragraph(quoteRoot, "quoted line");
+    const afterQuote = edit(quoteRoot, quote, quoted, "backspace");
+    expect(afterQuote).toContain("> second line");
+    expect(afterQuote).not.toContain("quoted line");
+  });
+
+  it("pastes over a triple-clicked paragraph and keeps the break", () => {
+    const root = mount(BODY);
+    const para = paragraph(root, "today");
+    expect(edit(root, BODY, para, "insert", "Pasted.")).toBe(BODY.replace(DIALOGUE, "Pasted."));
+  });
+
+  it("keeps a link reference definition that the preview does not show", () => {
+    const body = "Para one.\n\n[ref]: http://example.com\n\nPara two.\n";
+    const root = mount(body);
+    const next = edit(root, body, paragraph(root, "Para one"), "backspace");
+    expect(next).toContain("[ref]: http://example.com");
+    expect(next).toContain("Para two.");
+    expect(next).not.toContain("Para one.");
+  });
+
+  it("leaves a visible HTML comment when the paragraph before it is deleted", () => {
+    const body = "Para one.\n\n<!-- hidden comment -->\n\nPara two.\n";
+    const root = mount(body);
+    const next = edit(root, body, paragraph(root, "Para one"), "backspace");
+    expect(next).toContain("<!-- hidden comment -->");
+    expect(next).toContain("Para two.");
+  });
+
+  it("clamps a triple-click that ends at the first paragraph of an untitled next section", () => {
+    const alphaBody = "Last paragraph of alpha section.\n";
+    const root = readingRoot(alphaBody, "First paragraph of beta section.\n");
+    const beta = root.querySelector("section[data-id='beta']");
+    const title = beta?.querySelector("h1, h2, h3");
+    title?.remove();
+    const para = root.querySelector("section[data-id='alpha'] p[data-line]");
+    const betaText = firstText(root.querySelector("section[data-id='beta'] p[data-line]")!);
+    if (!para) throw new Error("missing alpha paragraph");
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(firstText(para), 0);
+    range.setEnd(betaText, 0);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const offsets = selectionOffsets(root, selection, alphaBody);
+    expect(offsets?.from).toBe(0);
+    expect(offsets?.to).toBe(alphaBody.length);
+  });
+
+  it("orders a backward insert so the paragraph break stays", () => {
+    const body = "Keep me.\n\n";
+    expect(rangeForEdit(body, body.length, 0, "insert")).toEqual({ from: 0, to: "Keep me.".length });
+    expect(rangeForEdit(body, body.length, 0, "backspace")).toEqual({ from: 0, to: body.length });
+  });
+
+  it("replaces a triple-clicked paragraph with a paragraph break and keeps the next paragraph", () => {
+    const root = mount(BODY);
+    const para = paragraph(root, "today");
+    const next = edit(root, BODY, para, "insert", "\n\n");
+    expect(next).toContain("She went away through the crowd.");
+    expect(next).not.toContain("today");
+    expect(next.indexOf("She went away")).toBeGreaterThan(next.indexOf("He opened"));
+  });
+});
+
+describe("caret mapping edges", () => {
+  it("returns null when only one end of the selection maps", () => {
+    const root = mount(BODY);
+    const text = firstText(paragraph(root, "today"));
+    const title = root.querySelector("h1");
+    if (!title?.firstChild) throw new Error("missing title");
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(title.firstChild, 0);
+    range.setEnd(text, 0);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    expect(selectionOffsets(root, selection, BODY)).toBeNull();
+  });
+
+  it("keeps anchor and head in the direction of a forward selection", () => {
+    const root = mount(BODY);
+    const text = firstText(paragraph(root, "today"));
+    const selection = root.ownerDocument!.getSelection()!;
+    selection.setBaseAndExtent(text, 2, text, 6);
+    const offsets = selectionOffsets(root, selection, BODY);
+    expect(offsets?.anchor).toBe(offsets?.from);
+    expect(offsets?.head).toBe(offsets?.to);
+  });
+
+  it("returns null when the selection leaves every section", () => {
+    const root = mount(BODY);
+    const text = firstText(paragraph(root, "today"));
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(text, 0);
+    const stray = document.createElement("span");
+    stray.dataset.src = "0";
+    stray.textContent = "stray";
+    root.append(stray);
+    range.setEnd(stray.firstChild!, 0);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    expect(selectionOffsets(root, selection, BODY)).toBeNull();
+    const outside = document.createElement("article");
+    expect(selectionOffsets(outside, selection, BODY)).toBeNull();
+  });
+
+  it("clamps a reading selection that ends on the next section element", () => {
+    const alphaBody = "Last paragraph of alpha section.\n";
+    const root = readingRoot(alphaBody, "First paragraph of beta section.\n");
+    const para = root.querySelector("section[data-id='alpha'] p[data-line]");
+    const beta = root.querySelector("section[data-id='beta']");
+    if (!para || !beta) throw new Error("missing reading nodes");
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(firstText(para), 0);
+    range.setEnd(beta, 0);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const offsets = selectionOffsets(root, selection, alphaBody);
+    expect(offsets?.to).toBe(alphaBody.length);
+  });
+
+  it("does not expand a selection that ends on the paragraph before its text ends", () => {
+    const root = mount(BODY);
+    const para = paragraph(root, "today");
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(firstText(para), 0);
+    range.setEnd(para, 0);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const offsets = selectionOffsets(root, selection, BODY);
+    expect(offsets?.from).toBe(offsets?.to);
+  });
+
+  it("expands a selection that starts on the paragraph element", () => {
+    const root = mount(BODY);
+    const para = paragraph(root, "today");
+    const next = para.nextElementSibling;
+    if (!next) throw new Error("missing next paragraph");
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(para, 0);
+    range.setEnd(next, 0);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const offsets = selectionOffsets(root, selection, BODY);
+    expect(BODY.slice(offsets!.from, offsets!.to)).toBe(`${DIALOGUE}\n\n`);
+  });
+
+  it("maps italic text after its opening marker, and the end of that text before the line end", () => {
+    const body = "*Selected italic paragraph.*\n\nAfter.\n";
+    const root = mount(body);
+    const para = paragraph(root, "Selected italic");
+    const text = firstText(para);
+    expect(sourceAtPoint(root, text, 0, body)).toBe(body.indexOf("Selected"));
+    expect(sourceAtPoint(root, text, 1, body)).toBe(body.indexOf("Selected") + 1);
+    expect(sourceAtPoint(root, text, text.length, body)).toBe(body.indexOf(".*") + 1);
+    const span = para.querySelector("[data-src]");
+    if (!span) throw new Error("missing run");
+    expect(sourceAtPoint(root, para, para.childNodes.length, body)).toBe(body.indexOf("\n") + 1);
+    expect(sourceAtPoint(root, span, span.childNodes.length, body)).toBe(body.indexOf(".*") + 1);
+  });
+
+  it("maps an image paragraph that has no text runs", () => {
+    const body = "![Bridge](images/bridge.jpg)\n\nAfter.\n";
+    const root = mount(body);
+    const image = root.querySelector("p[data-line] img");
+    const para = image?.parentElement;
+    if (!para) throw new Error("missing image paragraph");
+    expect(sourceAtPoint(root, para, 0, body)).toBe(0);
+    expect(sourceAtPoint(root, para, para.childNodes.length, body)).toBe(body.indexOf("\n") + 1);
+    expect(sourceAtPoint(root, image, 0, body)).toBe(0);
+  });
+
+  it("maps a point after the last run to the end of that run", () => {
+    const body = "Hello **bold** world.\n";
+    const root = mount(body);
+    const para = paragraph(root, "Hello");
+    const last = para.lastElementChild;
+    if (!last) throw new Error("missing last run");
+    const after = [...para.childNodes].indexOf(last) + 1;
+    expect(sourceAtPoint(root, para, after, body)).toBe(body.indexOf("\n") + 1);
+    para.append(document.createComment("tail"));
+    expect(sourceAtPoint(root, para, para.childNodes.length - 1, body)).toBe(body.indexOf("\n") + 1);
+    const text = firstText(para);
+    const at = Math.min(text.length, para.childNodes.length);
+    expect(sourceAtPoint(root, text, at, body)).toBe(body.indexOf("Hello") + at);
+  });
+
+  it("refuses a cross-section selection that starts on the section element", () => {
+    const alphaBody = "Last paragraph of alpha section.\n";
+    const root = readingRoot(alphaBody, "First paragraph of beta section.\n");
+    const alpha = root.querySelector("section[data-id='alpha']");
+    if (!alpha) throw new Error("missing alpha");
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    const beta = root.querySelector("section[data-id='beta']");
+    if (!beta) throw new Error("missing beta");
+    range.setStart(alpha, 0);
+    range.setEnd(beta, 0);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    expect(selectionOffsets(root, selection, alphaBody)).toBeNull();
+  });
+
+  it("maps a selection that starts on the section element", () => {
+    const root = mount(BODY);
+    const sectionEl = root.querySelector("section[data-id]");
+    const para = paragraph(root, "today");
+    if (!sectionEl) throw new Error("missing section");
+    const index = [...sectionEl.childNodes].indexOf(para);
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(sectionEl, index);
+    range.setEnd(firstText(para), 4);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const offsets = selectionOffsets(root, selection, BODY);
+    expect(BODY.slice(offsets!.from, offsets!.to)).toBe(DIALOGUE.slice(0, 4));
+  });
+
+  it("does not expand a selection that leaves one character of the block", () => {
+    const body = "No.\n\nHe said No. twice.\n";
+    const root = mount(body);
+    const para = paragraph(root, "No.");
+    const text = firstText(para);
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, text.length - 1);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const offsets = selectionOffsets(root, selection, body);
+    expect(body.slice(offsets!.from, offsets!.to)).toBe("No");
+  });
+
+  it("counts source lines from the start of the body", () => {
+    const body = "\nOnly paragraph.\n\nNext paragraph.\n";
+    const root = mount(body);
+    const para = paragraph(root, "Only paragraph");
+    const offsets = selectionOffsets(root, selectTriple(root, para), body);
+    expect(offsets?.from).toBe(body.indexOf("Only"));
+    expect(offsets?.to).toBe(body.indexOf("Next"));
+  });
+
+  it("consumes a trailing blank line and stops at the end of the body", () => {
+    const body = "Only paragraph.";
+    const root = mount(body);
+    const para = paragraph(root, "Only paragraph");
+    const selection = selectTriple(root, para);
+    const offsets = selectionOffsets(root, selection, body);
+    expect(offsets?.to).toBe(body.length);
+    const spaced = "Only paragraph.\n\n";
+    const spacedRoot = mount(spaced);
+    const spacedOffsets = selectionOffsets(spacedRoot, selectTriple(spacedRoot, paragraph(spacedRoot, "Only paragraph")), spaced);
+    expect(spacedOffsets?.to).toBe(spaced.length);
+  });
+});
+
+function readingRoot(alphaBody: string, betaBody: string): HTMLElement {
+  const alpha: TreeNode = {
+    ...section(alphaBody),
+    header: { id: "alpha", title: "Alpha", synopsis: "", status: "draft", role: "body", unit: "text" },
+  };
+  const beta: TreeNode = {
+    ...section(betaBody),
+    header: { id: "beta", title: "Beta", synopsis: "", status: "draft", role: "body", unit: "text" },
+  };
+  const group: TreeNode = {
+    kind: "group",
+    header: { id: "group", title: "Group", synopsis: "", status: "draft", role: "body", unit: "chapter" },
+    body: "",
+    prefix: "020",
+    slug: "group",
+    dir: "",
+    entryName: "_index.md",
+    children: [alpha, beta],
+  };
+  const root = document.createElement("article");
+  root.innerHTML = renderGroup(group).html;
+  document.body.replaceChildren(root);
+  return root;
+}

@@ -20,41 +20,56 @@ export function selectionOffsets(
 ): { from: number; to: number; anchor: number; head: number } | null {
   if (selection.rangeCount === 0) return null;
   const range = selection.getRangeAt(0);
+  if (!allowedSections(root, range)) return null;
   const start = sourceAtPoint(root, range.startContainer, range.startOffset, body);
   const end = mappedEnd(root, range, body);
   if (start == null || end == null) return null;
   const covered = coverBlocks(root, range, body, start, end);
-  const anchor = selection.anchorNode === range.startContainer ? covered.from : covered.to;
-  const head = selection.anchorNode === range.startContainer ? covered.to : covered.from;
-  return { from: covered.from, to: covered.to, anchor, head };
+  return { from: covered.from, to: covered.to, ...directed(selection, range, covered) };
+}
+
+function directed(
+  selection: Selection,
+  range: Range,
+  covered: { from: number; to: number },
+): { anchor: number; head: number } {
+  if (forwardSelection(selection, range)) return { anchor: covered.from, head: covered.to };
+  return { anchor: covered.to, head: covered.from };
+}
+
+function forwardSelection(selection: Selection, range: Range): boolean {
+  return selection.anchorNode === range.startContainer && selection.anchorOffset === range.startOffset;
 }
 
 /** Typing replaces the selected text and keeps a trailing paragraph break. */
 export function rangeForEdit(body: string, from: number, to: number, kind: EditKind): { from: number; to: number } {
-  if (kind !== "insert") return { from, to };
-  return { from, to: withoutBreak(body, from, to) };
+  const span = ordered(from, to);
+  if (kind !== "insert") return span;
+  return { from: span.from, to: withoutBreak(body, span.from, span.to) };
+}
+
+function allowedSections(root: HTMLElement, range: Range): boolean {
+  const startSection = sectionOf(range.startContainer);
+  const endSection = sectionOf(range.endContainer);
+  if (!startSection || !endSection) return false;
+  if (startSection === endSection) return true;
+  if (!atSectionStart(endSection, range.endContainer, range.endOffset)) return false;
+  const block = blockOf(root, range.startContainer);
+  return block != null && coversBlock(range, block);
 }
 
 function mappedEnd(root: HTMLElement, range: Range, body: string): number | null {
-  const mapped = sourceAtPoint(root, range.endContainer, range.endOffset, body);
-  if (mapped != null) return mapped;
-  return clampedSectionEnd(root, range, body);
-}
-
-function clampedSectionEnd(root: HTMLElement, range: Range, body: string): number | null {
-  const startSection = sectionOf(range.startContainer);
   const endSection = sectionOf(range.endContainer);
-  if (!startSection || !endSection || startSection === endSection) return null;
-  if (!root.contains(endSection) || !atSectionStart(endSection, range.endContainer, range.endOffset)) return null;
-  return body.length;
+  const startSection = sectionOf(range.startContainer);
+  if (startSection && endSection && startSection !== endSection) return body.length;
+  return sourceAtPoint(root, range.endContainer, range.endOffset, body);
 }
 
 function atSectionStart(section: HTMLElement, node: Node, offset: number): boolean {
-  if (offset !== 0) return false;
-  if (node === section) return true;
-  const first = section.firstChild;
-  if (!first) return true;
-  return first === node || first.contains(node);
+  const lead = section.ownerDocument.createRange();
+  lead.selectNodeContents(section);
+  lead.setEnd(node, offset);
+  return lead.toString().trim() === "";
 }
 
 function coverBlocks(
@@ -66,18 +81,51 @@ function coverBlocks(
 ): { from: number; to: number } {
   const block = blockOf(root, range.startContainer);
   if (!block || !coversBlock(range, block)) return ordered(start, end);
-  return ordered(blockStart(body, block), end);
+  if (endsInsideBlock(range, block)) return ordered(blockStart(body, block), end);
+  return ordered(blockStart(body, block), separatorEnd(body, block));
+}
+
+function endsInsideBlock(range: Range, block: Element): boolean {
+  if (!block.contains(range.endContainer)) return false;
+  const rest = block.ownerDocument.createRange();
+  rest.selectNodeContents(block);
+  rest.setStart(range.endContainer, range.endOffset);
+  return rest.toString().length > 0;
+}
+
+function separatorEnd(body: string, block: HTMLElement): number {
+  let at = blockLimit(body, block);
+  while (blankLine(body, at)) {
+    const next = lineOffset(body, lineIndex(body, at) + 1);
+    if (next <= at) return at;
+    at = next;
+  }
+  return at;
+}
+
+function blankLine(body: string, at: number): boolean {
+  if (at >= body.length) return false;
+  return body.slice(at).split("\n")[0].trim() === "";
+}
+
+function lineIndex(body: string, at: number): number {
+  return body.slice(0, at).split("\n").length - 1;
 }
 
 function coversBlock(range: Range, block: Element): boolean {
-  const visible = block.textContent;
-  if (visible.length === 0) return range.intersectsNode(block);
-  return range.toString().includes(visible);
+  if (!startsBlock(range, block)) return false;
+  return !endsInsideBlock(range, block);
+}
+
+function startsBlock(range: Range, block: Element): boolean {
+  const lead = block.ownerDocument.createRange();
+  lead.selectNodeContents(block);
+  lead.setEnd(range.startContainer, range.startOffset);
+  return lead.toString().length === 0;
 }
 
 function ordered(start: number, end: number): { from: number; to: number } {
-  if (start > end) return { from: end, to: start };
-  return { from: start, to: end };
+  return { from: Math.min(start, end), to: Math.max(start, end) };
 }
 
 function withoutBreak(body: string, from: number, to: number): number {
@@ -155,7 +203,7 @@ function boundaryOffset(root: HTMLElement, node: Node, offset: number, body: str
   const at = clampedOffset(node, offset);
   const block = blockOf(root, node);
   if (block) return blockOffset(block, node, at, body);
-  return sectionOffset(root, node, at, body);
+  return sectionOffset(node, at, body);
 }
 
 function blockOf(root: HTMLElement, node: Node): HTMLElement | null {
@@ -169,17 +217,13 @@ function blockOffset(block: HTMLElement, node: Node, offset: number, body: strin
 }
 
 function beforeBlockContent(block: HTMLElement, node: Node, offset: number): boolean {
-  if (node === block && offset === 0) return true;
   const first = firstRun(block);
-  if (!first) return node === block && offset === 0;
-  return compareAt(first, node, offset) < 0;
+  if (!first) return false;
+  return compareAt(first, node, offset) === -1;
 }
 
 function afterBlockContent(block: HTMLElement, node: Node, offset: number): boolean {
-  if (node === block && offset === block.childNodes.length) return true;
-  const last = lastRun(block);
-  if (!last) return node === block && offset === block.childNodes.length;
-  return compareAt(last, node, offset) > 0;
+  return node === block && offset === block.childNodes.length;
 }
 
 function offsetAmong(runs: HTMLElement[], node: Node, offset: number, body: string, block: HTMLElement): number | null {
@@ -187,19 +231,13 @@ function offsetAmong(runs: HTMLElement[], node: Node, offset: number, body: stri
   for (const run of runs) {
     if (beforeStart(run, node, offset)) return Number(run.dataset.src);
   }
-  return runEnd(runs[runs.length - 1]);
+  return blockLimit(body, block);
 }
 
-function sectionOffset(root: HTMLElement, node: Node, offset: number, body: string): number | null {
-  const section = ownedSection(root, node);
+function sectionOffset(node: Node, offset: number, body: string): number | null {
+  const section = sectionOf(node);
   if (!section) return null;
   return offsetInSection(section, node, offset, body);
-}
-
-function ownedSection(root: HTMLElement, node: Node): HTMLElement | null {
-  const section = sectionOf(node);
-  if (!section || !root.contains(section)) return null;
-  return section;
 }
 
 function offsetInSection(section: HTMLElement, node: Node, offset: number, body: string): number | null {
@@ -236,15 +274,6 @@ function runsIn(root: Element): HTMLElement[] {
 function firstRun(block: HTMLElement): HTMLElement | null {
   const runs = runsIn(block);
   return runs.length === 0 ? null : runs[0];
-}
-
-function lastRun(block: HTMLElement): HTMLElement | null {
-  const runs = runsIn(block);
-  return runs.length === 0 ? null : runs[runs.length - 1];
-}
-
-function runEnd(run: HTMLElement): number {
-  return Number(run.dataset.src) + run.textContent.length;
 }
 
 function sectionOf(node: Node): HTMLElement | null {

@@ -4173,7 +4173,7 @@ function hasBookId(id: string | undefined): id is string {
 
 function commitRendered(root: HTMLElement, node: TreeNode, caret: SourceCaret, input: TextEdit, type: string): void {
   const body = renderedBody(node);
-  const range = rangeForEdit(body, caret.anchor, caret.head, input.kind);
+  const range = rangeForEdit(body, Math.min(caret.anchor, caret.head), Math.max(caret.anchor, caret.head), input.kind);
   copyCut(body, { ...caret, anchor: range.from, head: range.to }, type);
   writeChange(root, node, applyRenderedInput(body, range.from, range.to, input));
 }
