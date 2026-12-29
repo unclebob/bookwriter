@@ -189,6 +189,13 @@ describe("rendered caret mapping", () => {
     expect(body.slice(at ?? 0)).toContain("After the break.");
   });
 
+  it("returns null when the section has no visible runs", () => {
+    const root = mount("");
+    const sectionEl = root.querySelector("section[data-id]");
+    if (!sectionEl) throw new Error("missing section");
+    expect(sourceAtPoint(root, sectionEl, 0)).toBeNull();
+  });
+
   it("maps a point on the section between paragraphs", () => {
     const root = mount(BODY);
     const sectionEl = root.querySelector("section[data-id]");
