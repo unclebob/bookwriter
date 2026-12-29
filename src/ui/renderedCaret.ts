@@ -1,18 +1,19 @@
 /** Source offset of a DOM point in a rendered preview or reading pane. */
 export function sourceAtPoint(root: HTMLElement, node: Node | null, offset: number): number | null {
-  if (!node || !pointInRoot(root, node) || inChrome(node)) return null;
+  if (node == null) return null;
+  if (!pointInRoot(root, node)) return null;
+  if (inChrome(node)) return null;
   const host = closestIn(root, node, "[data-src]");
   if (host) return hostOffset(host, node, offset);
   return boundaryOffset(root, node, offset);
 }
 
 function pointInRoot(root: HTMLElement, node: Node): boolean {
-  return node === root || root.contains(node);
+  return root.contains(node);
 }
 
 function inChrome(node: Node): boolean {
   const element = elementOf(node);
-  if (!element) return false;
   if (element.closest(".chapter-number, .kicker, .page-break")) return true;
   return untitledHeading(element);
 }
@@ -24,8 +25,9 @@ function untitledHeading(element: Element): boolean {
 }
 
 function closestIn(root: HTMLElement, node: Node, selector: string): HTMLElement | null {
-  const found = elementOf(node)?.closest<HTMLElement>(selector) ?? null;
-  if (!found || !root.contains(found)) return null;
+  const found = elementOf(node).closest<HTMLElement>(selector);
+  if (found == null) return null;
+  if (!root.contains(found)) return null;
   return found;
 }
 
@@ -61,13 +63,8 @@ function countBefore(walker: TreeWalker, node: Node, offset: number, seen: numbe
 function takeText(walker: TreeWalker, text: Text, node: Node, offset: number, seen: number): number {
   const place = compareAt(text, node, offset);
   if (place < 0) return seen;
-  if (place === 0) return seen + offsetIn(text, node, offset);
+  if (place === 0) return seen + offset;
   return countBefore(walker, node, offset, seen + text.length);
-}
-
-function offsetIn(text: Text, node: Node, offset: number): number {
-  if (node === text) return offset;
-  return 0;
 }
 
 function compareAt(target: Node, node: Node, offset: number): number {
@@ -80,16 +77,24 @@ function boundaryOffset(root: HTMLElement, node: Node, offset: number): number |
   const at = clampedOffset(node, offset);
   const block = closestIn(root, node, "[data-line]");
   if (block) return blockOffset(block, node, at);
+  return sectionOffset(root, node, at);
+}
+
+function sectionOffset(root: HTMLElement, node: Node, offset: number): number | null {
   const section = closestIn(root, node, "section[data-id]");
-  if (!section) return null;
-  return offsetAmong(runsIn(section), node, at);
+  if (section == null) return null;
+  return offsetAmong(runsIn(section), node, offset);
 }
 
 function blockOffset(block: HTMLElement, node: Node, offset: number): number | null {
   const runs = runsIn(block);
-  if (runs.length === 0) return offsetAmong(runsIn(block.closest("section[data-id]") ?? block), node, offset);
-  if (compareAt(runs[0], node, offset) < 0) return Number(runs[0].dataset.src);
+  if (runs.length === 0) return sectionOffset(block, node, offset);
+  if (beforeStart(runs[0], node, offset)) return Number(runs[0].dataset.src);
   return runEnd(runs[runs.length - 1]);
+}
+
+function beforeStart(run: HTMLElement, node: Node, offset: number): boolean {
+  return compareAt(run, node, offset) !== 1;
 }
 
 function runsIn(root: Element): HTMLElement[] {
@@ -99,23 +104,15 @@ function runsIn(root: Element): HTMLElement[] {
 function offsetAmong(runs: HTMLElement[], node: Node, offset: number): number | null {
   if (runs.length === 0) return null;
   for (const run of runs) {
-    const at = offsetAtRun(run, node, offset);
-    if (at != null) return at;
+    if (beforeStart(run, node, offset)) return Number(run.dataset.src);
   }
   return runEnd(runs[runs.length - 1]);
-}
-
-function offsetAtRun(run: HTMLElement, node: Node, offset: number): number | null {
-  const place = compareAt(run, node, offset);
-  if (place < 0) return Number(run.dataset.src);
-  if (place === 0) return hostOffset(run, node, offset);
-  return null;
 }
 
 function runEnd(run: HTMLElement): number {
   return Number(run.dataset.src) + run.textContent.length;
 }
 
-function elementOf(node: Node): Element | null {
-  return node instanceof Element ? node : node.parentElement;
+function elementOf(node: Node): Element {
+  return node instanceof Element ? node : node.parentElement!;
 }
