@@ -117,7 +117,7 @@ function applyPictureAttrs(
 const renderToken = md.renderer.renderToken.bind(md.renderer);
 md.renderer.renderToken = (tokens, idx, options) => {
   const token = tokens[idx];
-  if (token.nesting === 1 && token.map) {
+  if ((token.nesting === 1 || token.type === "hr") && token.map) {
     token.attrSet("data-line", String(token.map[0]));
     token.attrSet("data-end", String(token.map[1]));
   }

@@ -37,7 +37,7 @@ import { divisionLabel, divisions, effectiveUnit, filePath, findNode, nodeWordCo
 import { joinPath, parentPath } from "../internals/path";
 import { PICTURE_EXTENSIONS, placePicture, resolvePictureSources } from "../internals/pictures";
 import { renderBook, renderGroup, renderSection, textRuns } from "../ui/preview";
-import { sourceAtPoint } from "../ui/renderedCaret";
+import { rangeForEdit, selectionOffsets } from "../ui/renderedCaret";
 import {
   applyRenderedInput,
   caretLocal,
@@ -4173,8 +4173,9 @@ function hasBookId(id: string | undefined): id is string {
 
 function commitRendered(root: HTMLElement, node: TreeNode, caret: SourceCaret, input: TextEdit, type: string): void {
   const body = renderedBody(node);
-  copyCut(body, caret, type);
-  writeChange(root, node, applyRenderedInput(body, caret.anchor, caret.head, input));
+  const range = rangeForEdit(body, caret.anchor, caret.head, input.kind);
+  copyCut(body, { ...caret, anchor: range.from, head: range.to }, type);
+  writeChange(root, node, applyRenderedInput(body, range.from, range.to, input));
 }
 
 function copyCut(body: string, caret: SourceCaret, type: string): void {
@@ -4424,9 +4425,19 @@ function reveal(element: Element | null): void {
 }
 
 function readCaret(root: HTMLElement): SourceCaret | null {
-  const selection = root.ownerDocument.getSelection();
+  const selection = openSelection(root);
   if (!selection) return null;
   return editorCaret(caretFrom(root, selection));
+}
+
+function openSelection(root: HTMLElement): globalThis.Selection | null {
+  const selection = root.ownerDocument.getSelection();
+  if (!hasRange(selection)) return null;
+  return selection;
+}
+
+function hasRange(selection: globalThis.Selection | null): selection is globalThis.Selection {
+  return selection != null && selection.rangeCount > 0;
 }
 
 /**
@@ -4450,32 +4461,19 @@ function ownsBuffer(node: TreeNode | null): boolean {
 }
 
 function caretFrom(root: HTMLElement, selection: globalThis.Selection): SourceCaret | null {
-  const anchor = sourceAtPoint(root, selection.anchorNode, selection.anchorOffset);
-  if (anchor == null) return null;
-  return caretHead(root, selection, anchor);
+  const tree = treeForSelection(selection);
+  if (!tree) return null;
+  return caretOffsets(root, selection, tree);
 }
 
-function caretHead(root: HTMLElement, selection: globalThis.Selection, anchor: number): SourceCaret | null {
-  const head = sourceAtPoint(root, selection.focusNode, selection.focusOffset);
-  if (head == null) return null;
-  return caretSame(selection, anchor, head);
+function treeForSelection(selection: globalThis.Selection): TreeNode | null {
+  return nodeOf(selection.getRangeAt(0).startContainer);
 }
 
-function caretSame(selection: globalThis.Selection, anchor: number, head: number): SourceCaret | null {
-  const node = sharedSectionNode(selection);
-  if (!node) return null;
-  return { anchor, head, node };
-}
-
-function sharedSectionNode(selection: globalThis.Selection): Node | null {
-  if (!oneSection(selection.anchorNode, selection.focusNode)) return null;
-  return selection.anchorNode;
-}
-
-function oneSection(anchor: Node | null, head: Node | null): boolean {
-  const section = sectionOf(anchor);
-  if (!section) return false;
-  return section === sectionOf(head);
+function caretOffsets(root: HTMLElement, selection: globalThis.Selection, tree: TreeNode): SourceCaret | null {
+  const offsets = selectionOffsets(root, selection, renderedBody(tree));
+  if (!offsets) return null;
+  return { anchor: offsets.anchor, head: offsets.head, node: selection.getRangeAt(0).startContainer };
 }
 
 editProse.addEventListener("click", () => {

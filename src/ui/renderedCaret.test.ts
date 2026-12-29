@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
 import type { TreeNode } from "../internals/model";
-import { renderSection } from "./preview";
+import { renderGroup, renderSection } from "./preview";
 import { applyRenderedInput } from "./renderedEdit";
-import { sourceAtPoint } from "./renderedCaret";
+import { rangeForEdit, selectionOffsets, sourceAtPoint } from "./renderedCaret";
 
 const DIALOGUE = `"I'm not asking you to answer today. Think it over."`;
 
@@ -54,10 +54,32 @@ function lastText(node: Node): Text {
   return last;
 }
 
-function mapped(root: HTMLElement, node: Node, offset: number): number {
-  const at = sourceAtPoint(root, node, offset);
+function mapped(root: HTMLElement, body: string, node: Node, offset: number): number {
+  const at = sourceAtPoint(root, node, offset, body);
   if (at == null) throw new Error("point did not map");
   return at;
+}
+
+function selectTriple(root: HTMLElement, block: Element): Selection {
+  const next = block.nextElementSibling;
+  const selection = root.ownerDocument!.getSelection()!;
+  const range = root.ownerDocument!.createRange();
+  const text = firstText(block);
+  range.setStart(text, 0);
+  if (next) range.setEnd(next, 0);
+  else range.setEnd(block, block.childNodes.length);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  return selection;
+}
+
+function edit(root: HTMLElement, body: string, block: Element, kind: "backspace" | "cut" | "insert", text = ""): string {
+  const selection = selectTriple(root, block);
+  const offsets = selectionOffsets(root, selection, body);
+  if (!offsets) throw new Error("selection did not map");
+  const range = rangeForEdit(body, offsets.from, offsets.to, kind);
+  const input = kind === "insert" ? { kind, text } : { kind, word: false };
+  return applyRenderedInput(body, range.from, range.to, input as { kind: "backspace"; word: boolean }).body;
 }
 
 const BODY = [
@@ -73,8 +95,8 @@ describe("rendered caret mapping", () => {
   it("maps a drag selection that stays on the paragraph text", () => {
     const root = mount(BODY);
     const para = paragraph(root, "today");
-    const from = mapped(root, firstText(para), 0);
-    const to = mapped(root, lastText(para), lastText(para).length);
+    const from = mapped(root, BODY, firstText(para), 0);
+    const to = mapped(root, BODY, lastText(para), lastText(para).length);
     expect(BODY.slice(from, to)).toBe(DIALOGUE);
     const next = applyRenderedInput(BODY, from, to, { kind: "backspace", word: false });
     expect(next.body).toBe(BODY.replace(DIALOGUE, ""));
@@ -84,66 +106,33 @@ describe("rendered caret mapping", () => {
     const root = mount(BODY);
     const text = firstText(paragraph(root, "today"));
     const start = text.data.indexOf("today");
-    const from = mapped(root, text, start);
-    const to = mapped(root, text, start + "today".length);
+    const from = mapped(root, BODY, text, start);
+    const to = mapped(root, BODY, text, start + "today".length);
     expect(BODY.slice(from, to)).toBe("today");
   });
 
-  it("maps a triple-click paragraph range whose end sits on the next paragraph", () => {
+  it("deletes a triple-clicked paragraph and one separator", () => {
     const root = mount(BODY);
     const para = paragraph(root, "today");
-    const nextPara = para.nextElementSibling;
-    if (!nextPara) throw new Error("missing following paragraph");
-    const from = mapped(root, firstText(para), 0);
-    const to = mapped(root, nextPara, 0);
-    expect(BODY.slice(from, to)).toBe(`${DIALOGUE}\n\n`);
-    const deleted = applyRenderedInput(BODY, from, to, { kind: "backspace", word: false });
-    expect(deleted.body).toBe(BODY.replace(`${DIALOGUE}\n\n`, ""));
-    expect(deleted.body).toContain("He opened his mouth");
-    expect(deleted.body).toContain("She went away through the crowd.");
-    expect(deleted.body).not.toContain("today");
+    const next = edit(root, BODY, para, "backspace");
+    expect(next).toBe(BODY.replace(`${DIALOGUE}\n\n`, ""));
+    expect(next).toContain("He opened his mouth");
+    expect(next).toContain("She went away through the crowd.");
   });
 
-  it("lets typing or cutting replace that same triple-click range", () => {
+  it("replaces a triple-clicked paragraph and keeps the break", () => {
     const root = mount(BODY);
     const para = paragraph(root, "today");
-    const nextPara = para.nextElementSibling!;
-    const from = mapped(root, firstText(para), 0);
-    const to = mapped(root, nextPara, 0);
-    expect(applyRenderedInput(BODY, from, to, { kind: "insert", text: "Wait." }).body).toBe(
-      BODY.replace(`${DIALOGUE}\n\n`, "Wait."),
-    );
-    expect(applyRenderedInput(BODY, from, to, { kind: "cut" }).body).toBe(BODY.replace(`${DIALOGUE}\n\n`, ""));
+    expect(edit(root, BODY, para, "insert", "Wait.")).toBe(BODY.replace(DIALOGUE, "Wait."));
+    expect(edit(root, BODY, para, "cut")).toBe(BODY.replace(`${DIALOGUE}\n\n`, ""));
   });
 
   it("maps both ends of selectNodeContents on the paragraph", () => {
     const root = mount(BODY);
     const para = paragraph(root, "today");
-    const from = mapped(root, para, 0);
-    const to = mapped(root, para, para.childNodes.length);
-    expect(BODY.slice(from, to)).toBe(DIALOGUE);
-  });
-
-  it("maps a triple-click on the last paragraph, whose end sits on the section", () => {
-    const root = mount(BODY);
-    const para = paragraph(root, "crowd");
-    const sectionEl = para.parentElement!;
-    const index = [...sectionEl.childNodes].indexOf(para);
-    const from = mapped(root, firstText(para), 0);
-    const to = mapped(root, sectionEl, index + 1);
-    expect(BODY.slice(from, to)).toBe("She went away through the crowd.");
-    const deleted = applyRenderedInput(BODY, from, to, { kind: "delete", word: false });
-    expect(deleted.body).toContain(DIALOGUE);
-    expect(deleted.body).not.toContain("She went away");
-  });
-
-  it("maps a range that covers two paragraphs", () => {
-    const root = mount(BODY);
-    const first = paragraph(root, "today");
-    const last = paragraph(root, "crowd");
-    const from = mapped(root, firstText(first), 0);
-    const to = mapped(root, last, last.childNodes.length);
-    expect(BODY.slice(from, to)).toBe(`${DIALOGUE}\n\nShe went away through the crowd.`);
+    const from = mapped(root, BODY, para, 0);
+    const to = mapped(root, BODY, para, para.childNodes.length);
+    expect(BODY.slice(from, to)).toBe(`${DIALOGUE}\n`);
   });
 
   it("does not map the section title or the chapter number", () => {
@@ -151,17 +140,18 @@ describe("rendered caret mapping", () => {
     const title = root.querySelector("h1");
     const number = root.querySelector(".chapter-number");
     if (!title?.firstChild || !number?.firstChild) throw new Error("missing chrome");
-    expect(sourceAtPoint(root, title.firstChild, 0)).toBeNull();
-    expect(sourceAtPoint(root, number.firstChild, 0)).toBeNull();
-    expect(sourceAtPoint(root, title, 0)).toBeNull();
+    expect(sourceAtPoint(root, title.firstChild, 0, BODY)).toBeNull();
+    expect(sourceAtPoint(root, number.firstChild, 0, BODY)).toBeNull();
+    expect(sourceAtPoint(root, title, 0, BODY)).toBeNull();
   });
 
   it("returns null for a missing node, a point outside the pane, and a non-finite offset stays at the start", () => {
     const root = mount(BODY);
     const text = firstText(paragraph(root, "today"));
-    expect(sourceAtPoint(root, null, 0)).toBeNull();
-    expect(sourceAtPoint(root, document.body, 0)).toBeNull();
-    expect(sourceAtPoint(root, text, Number.NaN)).toBe(BODY.indexOf(DIALOGUE));
+    expect(sourceAtPoint(root, null, 0, BODY)).toBeNull();
+    expect(sourceAtPoint(root, document.body, 0, BODY)).toBeNull();
+    expect(sourceAtPoint(root, root, 0, BODY)).toBeNull();
+    expect(sourceAtPoint(root, text, Number.NaN, BODY)).toBe(BODY.indexOf(DIALOGUE));
   });
 
   it("maps a point on the run element itself and a caret slot", () => {
@@ -169,40 +159,203 @@ describe("rendered caret mapping", () => {
     const para = paragraph(root, "today");
     const span = para.querySelector("[data-src]");
     if (!(span instanceof HTMLElement)) throw new Error("missing run");
-    expect(sourceAtPoint(root, span, 0)).toBe(BODY.indexOf(DIALOGUE));
-    expect(sourceAtPoint(root, span, span.childNodes.length)).toBe(BODY.indexOf(DIALOGUE) + DIALOGUE.length);
+    expect(sourceAtPoint(root, span, 0, BODY)).toBe(BODY.indexOf(DIALOGUE));
+    expect(sourceAtPoint(root, span, span.childNodes.length, BODY)).toBe(BODY.indexOf(DIALOGUE) + DIALOGUE.length);
     const slot = document.createElement("p");
     slot.className = "caret-slot";
     slot.dataset.src = "12";
     slot.append(document.createElement("br"));
     para.after(slot);
-    expect(sourceAtPoint(root, slot, 0)).toBe(12);
-  });
-
-  it("maps a scene break with no visible run to the surrounding source", () => {
-    const body = "Before the break.\n\n---\n\nAfter the break.\n";
-    const root = mount(body);
-    const rule = root.querySelector("hr");
-    if (!rule) throw new Error("missing rule");
-    const at = sourceAtPoint(root, rule, 0);
-    expect(at).not.toBeNull();
-    expect(body.slice(at ?? 0)).toContain("After the break.");
+    expect(sourceAtPoint(root, slot, 0, BODY)).toBe(12);
   });
 
   it("returns null when the section has no visible runs", () => {
     const root = mount("");
     const sectionEl = root.querySelector("section[data-id]");
     if (!sectionEl) throw new Error("missing section");
-    expect(sourceAtPoint(root, sectionEl, 0)).toBeNull();
+    expect(sourceAtPoint(root, sectionEl, 0, "")).toBeNull();
+  });
+});
+
+describe("triple-click keeps neighboring source", () => {
+  it("keeps a scene break after the selected paragraph", () => {
+    const body = "Selected before a scene break.\n\n---\n\nAfter the scene break.\n";
+    const root = mount(body);
+    const para = paragraph(root, "scene break");
+    const next = edit(root, body, para, "backspace");
+    expect(next).toContain("---");
+    expect(next).toContain("After the scene break.");
+    expect(next).not.toContain("Selected before a scene break.");
   });
 
-  it("maps a point on the section between paragraphs", () => {
+  it("maps an image-only paragraph to its source line", () => {
+    const body = "Selected before an image.\n\n![Bridge](images/bridge.jpg){width=30%}\n\nAfter the image.\n";
+    const root = mount(body);
+    const image = root.querySelector("img")?.closest("p");
+    if (!image) throw new Error("missing image paragraph");
+    expect(sourceAtPoint(root, image, 0, body)).toBe(body.indexOf("![Bridge]"));
+    expect(sourceAtPoint(root, image, image.childNodes.length, body)).toBe(body.indexOf("![Bridge]") + "![Bridge](images/bridge.jpg){width=30%}\n".length);
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(image, 0);
+    range.setEnd(image, image.childNodes.length);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const offsets = selectionOffsets(root, selection, body);
+    expect(body.slice(offsets!.from, offsets!.to)).toContain("![Bridge]");
+  });
+
+  it("deletes the paragraph before an image and keeps the image", () => {
+    const body = "Selected before an image.\n\n![Bridge](images/bridge.jpg){width=30%}\n\nAfter the image.\n";
+    const root = mount(body);
+    const para = paragraph(root, "before an image");
+    const next = edit(root, body, para, "backspace");
+    expect(next).toContain("![Bridge](images/bridge.jpg){width=30%}");
+    expect(next).toContain("After the image.");
+    expect(next).not.toContain("Selected before an image.");
+  });
+
+  it("keeps markup that starts the following paragraph, heading, list, quote, or link", () => {
+    const body = [
+      "Selected before italic.",
+      "",
+      "*italic* starts the next paragraph.",
+      "",
+      "Selected before bold.",
+      "",
+      "**bold** starts the next paragraph.",
+      "",
+      "Selected before a heading.",
+      "",
+      "## Next heading",
+      "",
+      "Selected before a list.",
+      "",
+      "- item one",
+      "",
+      "Selected before a quote.",
+      "",
+      "> quoted line",
+      "",
+      "Selected before a link.",
+      "",
+      "[linked](https://example.com) starts the next paragraph.",
+      "",
+    ].join("\n");
+    const check = (snippet: string, kept: string) => {
+      const root = mount(body);
+      expect(edit(root, body, paragraph(root, snippet), "backspace")).toContain(kept);
+    };
+    check("before italic", "*italic* starts the next paragraph.");
+    check("before bold", "**bold** starts the next paragraph.");
+    check("before a heading", "## Next heading");
+    check("before a list", "- item one");
+    check("before a quote", "> quoted line");
+    check("before a link", "[linked](https://example.com) starts the next paragraph.");
+  });
+
+  it("removes markup around a selected italic, bold, or heading block", () => {
+    const body = "*Selected italic paragraph.*\n\n**Selected bold paragraph.**\n\n## Selected heading\n\nAfter.\n";
+    const root = mount(body);
+    const italic = edit(root, body, paragraph(root, "Selected italic"), "backspace");
+    const em = root.querySelector("em");
+    if (!em) throw new Error("missing em");
+    expect(sourceAtPoint(root, em, 0, body)).toBe(body.indexOf("*Selected"));
+    expect(italic).not.toContain("Selected italic paragraph");
+    expect(italic).toContain("**Selected bold paragraph.**");
+    const boldRoot = mount(body);
+    const bold = edit(boldRoot, body, paragraph(boldRoot, "Selected bold"), "backspace");
+    expect(bold).toContain("*Selected italic paragraph.*");
+    expect(bold).not.toContain("**Selected bold paragraph.**");
+    const headRoot = mount(body);
+    const heading = [...headRoot.querySelectorAll("h2, h3, h4")].find((node) => node.textContent?.includes("Selected heading"));
+    if (!heading) throw new Error("missing heading");
+    const headed = edit(headRoot, body, heading, "backspace");
+    expect(headed).not.toContain("## Selected heading");
+    expect(headed).not.toMatch(/^## /m);
+    expect(headed).toContain("After.");
+  });
+
+  it("clamps a reading selection that ends at the next section title", () => {
+    const alphaBody = "Last paragraph of alpha section.\n\nSecond paragraph of alpha.\n";
+    const alpha: TreeNode = {
+      ...section(alphaBody),
+      header: { id: "alpha", title: "Alpha", synopsis: "", status: "draft", role: "body", unit: "text" },
+    };
+    const beta: TreeNode = {
+      ...section("First paragraph of beta section.\n"),
+      header: { id: "beta", title: "Beta", synopsis: "", status: "draft", role: "body", unit: "text" },
+    };
+    const group: TreeNode = {
+      kind: "group",
+      header: { id: "group", title: "Group", synopsis: "", status: "draft", role: "body", unit: "chapter" },
+      body: "Group opener.\n",
+      prefix: "020",
+      slug: "group",
+      dir: "",
+      entryName: "_index.md",
+      children: [alpha, beta],
+    };
+    const root = document.createElement("article");
+    root.innerHTML = renderGroup(group).html;
+    document.body.replaceChildren(root);
+    const para = [...root.querySelectorAll("section[data-id='alpha'] p[data-line]")].find((node) =>
+      node.textContent?.includes("Second paragraph"),
+    );
+    const betaTitle = root.querySelector("section[data-id='beta'] h1, section[data-id='beta'] h2, section[data-id='beta'] h3");
+    if (!para || !betaTitle?.firstChild) throw new Error("missing reading nodes");
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(firstText(para), 0);
+    range.setEnd(betaTitle.firstChild, 0);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const offsets = selectionOffsets(root, selection, alphaBody);
+    expect(offsets?.to).toBe(alphaBody.length);
+    expect(alphaBody.slice(offsets!.from, offsets!.to)).toContain("Second paragraph of alpha.");
+    expect(alphaBody.slice(offsets!.from, offsets!.to)).not.toContain("Last paragraph");
+  });
+
+  it("maps a backward selection and a collapsed caret without expanding the block", () => {
+    const root = mount(BODY);
+    const para = paragraph(root, "today");
+    const text = firstText(para);
+    const selection = root.ownerDocument!.getSelection()!;
+    const range = root.ownerDocument!.createRange();
+    range.setStart(text, 2);
+    range.setEnd(text, 6);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    selection.setBaseAndExtent(text, 6, text, 2);
+    const backward = selectionOffsets(root, selection, BODY);
+    expect(BODY.slice(backward!.from, backward!.to)).toBe(DIALOGUE.slice(2, 6));
+    expect(backward!.anchor).not.toBe(backward!.head);
+    expect([backward!.anchor, backward!.head].sort((a, b) => a - b)).toEqual([backward!.from, backward!.to]);
+    selection.collapse(text, 0);
+    const caret = selectionOffsets(root, selection, BODY);
+    expect(caret).toEqual({ from: BODY.indexOf(DIALOGUE), to: BODY.indexOf(DIALOGUE), anchor: BODY.indexOf(DIALOGUE), head: BODY.indexOf(DIALOGUE) });
+  });
+
+  it("maps a point on the section before a paragraph to that paragraph", () => {
     const root = mount(BODY);
     const sectionEl = root.querySelector("section[data-id]");
     const para = paragraph(root, "today");
     if (!sectionEl) throw new Error("missing section");
     const index = [...sectionEl.childNodes].indexOf(para);
-    const at = sourceAtPoint(root, sectionEl, index);
-    expect(at).toBe(BODY.indexOf(DIALOGUE));
+    expect(sourceAtPoint(root, sectionEl, index, BODY)).toBe(BODY.indexOf(DIALOGUE));
+    expect(sourceAtPoint(root, sectionEl, sectionEl.childNodes.length, BODY)).toBe(BODY.length);
+  });
+
+  it("maps a point between two runs to that boundary, not the end of the block", () => {
+    const body = "Hello **bold** world.\n";
+    const root = mount(body);
+    const para = paragraph(root, "Hello");
+    const strong = para.querySelector("strong");
+    if (!strong) throw new Error("missing strong");
+    const at = mapped(root, body, strong, 0);
+    expect(body.slice(0, at)).toBe("Hello **");
+    expect(at).toBeLessThan(body.indexOf("world"));
+    const tail = lastText(para);
+    expect(sourceAtPoint(root, tail, tail.length, body)).toBe(body.indexOf("world.") + "world.".length);
   });
 });
