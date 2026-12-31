@@ -532,6 +532,19 @@ describe("pdf pictures", () => {
     expect(pictureSources("![a](images/a.png)\n\ntext ![b](b.jpg){width=10%} and ![a](images/a.png)\n")).toEqual(["images/a.png", "b.jpg"]);
   });
 
+  it("embeds the picture now on disk when the same file name is replaced", async () => {
+    await withBook({ "images/rafael-heredia-2028.jpg": makeJpeg(40, 20) }, async (root) => {
+      const md = "![Rafael](images/rafael-heredia-2028.jpg)\n";
+      const first = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md)).pdf;
+      expect(first).toContain("/Width 40 /Height 20");
+
+      writeFileSync(join(root, "images/rafael-heredia-2028.jpg"), makeJpeg(80, 30));
+      const second = markdownToPdf(md, "", await loadPictures(nodeFs(), root, md)).pdf;
+      expect(second).toContain("/Width 80 /Height 30");
+      expect(second).not.toContain("/Width 40 /Height 20");
+    });
+  });
+
   it("embeds a JPEG untouched and a PNG as Flate, scaled to fit the page width", async () => {
     await withBook({ "images/photo.jpg": makeJpeg(1200, 600), "images/dot.png": rgbPng }, async (root) => {
       const md = "![Big photo](images/photo.jpg)\n\n![Dot](images/dot.png)\n";

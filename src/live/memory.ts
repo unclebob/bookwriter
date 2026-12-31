@@ -8,6 +8,7 @@ export function memoryFs(files: Map<string, string>): Fs {
   return {
     readText: (path) => readStored(stored, path),
     readBytes: () => Promise.reject(new Error("A book image has no picture bytes.")),
+    stat: (path) => Promise.reject(new Error(`A book image has no stamp for ${path}`)),
     writeText: (path) => Promise.reject(new Error(`A book image cannot be written: ${path}`)),
     readDir: (path) => listStored(stored, directories, path),
     rename: () => Promise.reject(new Error("A book image cannot be renamed.")),

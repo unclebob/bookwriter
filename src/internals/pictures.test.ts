@@ -1,9 +1,17 @@
-import { access, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { nodeFs } from "../nodeFs";
-import { normalizePath, placePicture, relativeToBook, resolvePictureSources } from "./pictures";
+import {
+  normalizePath,
+  pictureUrl,
+  pictureVersions,
+  placePicture,
+  relativeToBook,
+  resolvePictureSources,
+  versionsDiffer,
+} from "./pictures";
 import { renderSection } from "../ui/preview";
 import type { TreeNode } from "./model";
 
@@ -78,6 +86,7 @@ describe("pictures", () => {
 
   it("counts a picture path from the book, including one written with a leading slash", () => {
     expect(relativeToBook("/books/novel", "/books/novel/images/bridge.jpg")).toBe("images/bridge.jpg");
+    expect(relativeToBook("/books/novel", "/books/novel")).toBeNull();
     expect(relativeToBook("/books/novel", "/tmp/bridge.jpg")).toBeNull();
     expect(relativeToBook("/", "/images/bridge.jpg")).toBe("images/bridge.jpg");
     expect(relativeToBook("/", "images/bridge.jpg")).toBeNull();
@@ -133,5 +142,63 @@ describe("pictures", () => {
     await expect(placePicture(fs, root, join(outside, "notes"))).rejects.toThrow("Choose a picture file.");
     await expect(placePicture(fs, root, join(outside, ".jpg"))).rejects.toThrow("Choose a picture file.");
     await expect(placePicture(fs, root, join(outside, "pic.jpg"))).rejects.toThrow("Choose a picture file.");
+  });
+
+  it("shows a replaced picture under the same name as a new URL, and keeps an unchanged picture's URL", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bookwriter-book-"));
+    const fs = nodeFs();
+    await fs.mkdir(join(root, "images"));
+    const picture = join(root, "images", "rafael-heredia-2028.jpg");
+    await writeFile(picture, "first-picture");
+    await writeFile(join(root, "images", "kept.jpg"), "kept-picture");
+    await writeFile(join(root, "images", "notes.txt"), "not a picture");
+
+    const before = await pictureVersions(fs, root);
+    const html = renderSection(section("![Rafael](images/rafael-heredia-2028.jpg)\n\n![Kept](images/kept.jpg)\n"), []).html;
+    const shownBefore = resolvePictureSources(html, (relative) =>
+      pictureUrl(`asset://localhost/${relative}`, before.get(relative)),
+    );
+    expect(shownBefore).toContain(`src="${pictureUrl("asset://localhost/images/rafael-heredia-2028.jpg", before.get("images/rafael-heredia-2028.jpg"))}"`);
+    expect(before.has("images/notes.txt")).toBe(false);
+
+    await writeFile(picture, "second-picture-bytes");
+    await utimes(picture, new Date("2026-12-31T12:00:00Z"), new Date("2026-12-31T12:00:00Z"));
+    const after = await pictureVersions(fs, root);
+    const shownAfter = resolvePictureSources(html, (relative) =>
+      pictureUrl(`asset://localhost/${relative}`, after.get(relative)),
+    );
+
+    expect(after.get("images/rafael-heredia-2028.jpg")).not.toBe(before.get("images/rafael-heredia-2028.jpg"));
+    expect(after.get("images/kept.jpg")).toBe(before.get("images/kept.jpg"));
+    expect(shownAfter).not.toBe(shownBefore);
+    expect(shownAfter).toContain(`src="${pictureUrl("asset://localhost/images/rafael-heredia-2028.jpg", after.get("images/rafael-heredia-2028.jpg"))}"`);
+    expect(shownAfter).toContain(`src="${pictureUrl("asset://localhost/images/kept.jpg", before.get("images/kept.jpg"))}"`);
+    expect(versionsDiffer(before, after)).toBe(true);
+    expect(versionsDiffer(after, await pictureVersions(fs, root))).toBe(false);
+  });
+
+  it("treats a missing images folder as no pictures, and notices a picture that appears or leaves", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bookwriter-book-"));
+    const fs = nodeFs();
+    expect(await pictureVersions(fs, root)).toEqual(new Map());
+
+    await fs.mkdir(join(root, "images"));
+    await writeFile(join(root, "images", "bridge.jpg"), "bridge");
+    const present = await pictureVersions(fs, root);
+    expect([...present.keys()]).toEqual(["images/bridge.jpg"]);
+
+    await fs.remove(join(root, "images", "bridge.jpg"));
+    const gone = await pictureVersions(fs, root);
+    expect(gone.size).toBe(0);
+    expect(versionsDiffer(present, gone)).toBe(true);
+  });
+
+  it("puts the version after the asset URL so the path stays the file", () => {
+    expect(pictureUrl("asset://localhost/%2Fbooks%2Fimages%2Fa.jpg", "12-4")).toBe(
+      "asset://localhost/%2Fbooks%2Fimages%2Fa.jpg?v=12-4",
+    );
+    expect(pictureUrl("asset://localhost/%2Fbooks%2Fimages%2Fa.jpg", undefined)).toBe(
+      "asset://localhost/%2Fbooks%2Fimages%2Fa.jpg",
+    );
   });
 });

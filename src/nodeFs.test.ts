@@ -18,6 +18,20 @@ describe("node filesystem", () => {
     }
   });
 
+  it("reports a file's size and modification time", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bookwriter-fs-"));
+    try {
+      const fs = nodeFs();
+      const path = join(root, "bridge.jpg");
+      await fs.writeText(path, "abcd");
+      const stamp = await fs.stat(path);
+      expect(stamp.size).toBe(4);
+      expect(stamp.mtimeMs).toBeGreaterThan(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("removes a path that is already gone", async () => {
     const root = await mkdtemp(join(tmpdir(), "bookwriter-fs-"));
     try {

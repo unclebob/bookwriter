@@ -30,6 +30,30 @@ fn read_bytes(path: String) -> Result<tauri::ipc::Response, String> {
         .map_err(|error| error.to_string())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileStamp {
+    mtime_ms: f64,
+    size: u64,
+}
+
+#[tauri::command]
+fn stat_path(path: String) -> Result<FileStamp, String> {
+    let meta = fs::metadata(&path).map_err(|error| error.to_string())?;
+    Ok(FileStamp {
+        mtime_ms: modified_ms(&meta)?,
+        size: meta.len(),
+    })
+}
+
+fn modified_ms(meta: &fs::Metadata) -> Result<f64, String> {
+    let modified = meta.modified().map_err(|error| error.to_string())?;
+    Ok(modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0))
+}
+
 fn ensure_parent(path: &str) -> Result<(), String> {
     if let Some(parent) = PathBuf::from(path).parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -274,6 +298,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_text,
             read_bytes,
+            stat_path,
             write_text,
             read_dir,
             rename_path,
@@ -316,6 +341,10 @@ mod tests {
         path
     }
 
+    fn path_for_stamp(dir: &PathBuf) -> String {
+        dir.join("chapters").join("one.md").to_string_lossy().into_owned()
+    }
+
     #[test]
     fn writes_reads_and_lists_a_book_folder() {
         let dir = temp_dir();
@@ -332,6 +361,10 @@ mod tests {
             .collect();
         assert!(names.contains(&("chapters".into(), "dir".into())));
         assert!(names.contains(&("pictures".into(), "dir".into())));
+        let stamp = stat_path(path_for_stamp(&dir)).unwrap();
+        assert_eq!(stamp.size, 5);
+        // Milliseconds since the epoch, not seconds: a 2026 clock is past 1e12 ms and below 1e12 s.
+        assert!(stamp.mtime_ms > 1_000_000_000_000.0);
         let chapter = read_dir(dir.join("chapters").to_string_lossy().into_owned()).unwrap();
         assert!(chapter
             .iter()
