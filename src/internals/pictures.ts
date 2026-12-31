@@ -1,4 +1,4 @@
-import type { Fs } from "./book";
+import type { FileStamp, Fs } from "./book";
 import { baseName, joinPath } from "./path";
 
 /** Picture files live here, beside `manuscript/`. Paths in the text are counted from the book folder. */
@@ -124,4 +124,60 @@ export function bookPicturePath(src: string): string | false | null {
 
 function escapeAttribute(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+}
+
+/** A token that changes when the file's modification time or size changes. */
+export function pictureVersion(stamp: FileStamp): string {
+  return `${stamp.mtimeMs}-${stamp.size}`;
+}
+
+/**
+ * The URL the preview loads. The version sits in the query, which the asset
+ * protocol ignores when it opens the file, and which the webview treats as a
+ * different resource from the URL without it.
+ */
+export function pictureUrl(assetUrl: string, version: string | undefined): string {
+  if (!version) return assetUrl;
+  return `${assetUrl}?v=${encodeURIComponent(version)}`;
+}
+
+/** Versions of the picture files now in `images/`, keyed by the path written in the text. */
+export async function pictureVersions(fs: Fs, bookRoot: string): Promise<Map<string, string>> {
+  const versions = new Map<string, string>();
+  const entries = await pictureEntries(fs, bookRoot);
+  for (const entry of entries) {
+    const version = await stampedPicture(fs, bookRoot, entry);
+    if (version) versions.set(`${IMAGES_DIR}/${entry.name}`, version);
+  }
+  return versions;
+}
+
+async function pictureEntries(fs: Fs, bookRoot: string): Promise<{ name: string; kind: string }[]> {
+  try {
+    return await fs.readDir(joinPath(bookRoot, IMAGES_DIR));
+  } catch {
+    return [];
+  }
+}
+
+async function stampedPicture(
+  fs: Fs,
+  bookRoot: string,
+  entry: { name: string; kind: string },
+): Promise<string | null> {
+  if (entry.kind !== "file" || !isPictureName(entry.name)) return null;
+  try {
+    return pictureVersion(await fs.stat(joinPath(bookRoot, IMAGES_DIR, entry.name)));
+  } catch {
+    return null;
+  }
+}
+
+/** True when a picture was added, removed, or replaced since `before` was read. */
+export function versionsDiffer(before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>): boolean {
+  if (before.size !== after.size) return true;
+  for (const [path, version] of after) {
+    if (before.get(path) !== version) return true;
+  }
+  return false;
 }

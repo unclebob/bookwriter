@@ -4,6 +4,7 @@ description = "Read and write the open book folder."
 commands.allow = [
   "read_text",
   "read_bytes",
+  "stat_path",
   "write_text",
   "read_dir",
   "rename_path",

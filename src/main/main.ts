@@ -35,7 +35,7 @@ import { FILE_SAVE_ACCELERATOR, formatAccelerator, isSaveChord } from "../ui/key
 import { blockAtLine, lineOffset, offsetFraction, scrollToSpot, sourceOffset } from "../ui/locate";
 import { divisionLabel, divisions, effectiveUnit, filePath, findNode, nodeWordCount, parseSection, serializeSection, serializeTitle, slugify, UNITS, walk, type Division, type Header, type Status, type TreeNode, type Unit } from "../internals/model";
 import { joinPath, parentPath } from "../internals/path";
-import { PICTURE_EXTENSIONS, placePicture, resolvePictureSources } from "../internals/pictures";
+import { PICTURE_EXTENSIONS, pictureUrl, pictureVersions, placePicture, resolvePictureSources, versionsDiffer } from "../internals/pictures";
 import { renderBook, renderGroup, renderSection, textRuns } from "../ui/preview";
 import { rangeForEdit, selectionOffsets } from "../ui/renderedCaret";
 import {
@@ -856,10 +856,18 @@ function markSaved(): void {
   paintSaved();
 }
 
+let pictureMarks = new Map<string, string>();
+
 function showPictures(html: string): string {
   if (!book) return html;
   const root = book.root;
-  return resolvePictureSources(html, (relative) => convertFileSrc(joinPath(root, relative)));
+  return resolvePictureSources(html, (relative) =>
+    pictureUrl(convertFileSrc(joinPath(root, relative)), pictureMarks.get(relative)),
+  );
+}
+
+async function rememberPictures(root: string): Promise<void> {
+  pictureMarks = await pictureVersions(fs, root);
 }
 
 function paintViewToggle(): void {
@@ -1564,6 +1572,7 @@ type ReloadCapture = {
 async function reloadBook(keep: string | null, resetHistory: boolean): Promise<void> {
   const captured = captureReload();
   const loaded = await loadBook(fs, book!.root);
+  await rememberPictures(loaded.root);
   finishReload(keep, resetHistory, captured, loaded);
 }
 
@@ -1827,6 +1836,7 @@ async function replaceFromDisk(reason: "token" | "revert"): Promise<void> {
   const captured = captureRefresh();
   const loaded = await loadBook(fs, book!.root);
   const files = await snapshotFiles(loaded);
+  await rememberPictures(loaded.root);
   finishRefreshLoad(reason, captured, loaded, files);
 }
 
@@ -2158,6 +2168,19 @@ function watchCompanion(): void {
 async function pollCompanion(): Promise<void> {
   if (pollIdle()) return;
   await takeToken();
+  await takePictureVersions();
+}
+
+async function takePictureVersions(): Promise<void> {
+  if (!book) return;
+  showChangedPictures(await pictureVersions(fs, book.root));
+}
+
+function showChangedPictures(next: Map<string, string>): void {
+  if (!versionsDiffer(pictureMarks, next)) return;
+  pictureMarks = next;
+  drawPreview();
+  drawReading();
 }
 
 function pollIdle(): boolean {
@@ -3166,6 +3189,7 @@ function currentBookIs(root: string): boolean {
 async function insertPicture(root: string, picked: string): Promise<void> {
   const relative = await movedPicture(root, picked);
   if (relative == null) return;
+  await rememberPictures(root);
   dispatchPicture(relative);
 }
 

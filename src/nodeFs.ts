@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Fs } from "./internals/book";
 
@@ -9,6 +9,10 @@ export function nodeFs(): Fs {
     },
     async readBytes(path) {
       return new Uint8Array(await readFile(path));
+    },
+    async stat(path) {
+      const info = await stat(path);
+      return { mtimeMs: info.mtimeMs, size: info.size };
     },
     async writeText(path, text) {
       await mkdir(dirname(path), { recursive: true });

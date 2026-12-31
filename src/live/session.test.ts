@@ -102,6 +102,7 @@ function rejectingFs(): Fs {
   return {
     readText: () => Promise.reject(new Error("missing")),
     readBytes: () => Promise.reject(new Error("missing")),
+    stat: () => Promise.reject(new Error("missing")),
     writeText: fail,
     readDir: () => Promise.reject(new Error("missing")),
     rename: fail,

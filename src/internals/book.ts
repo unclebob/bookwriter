@@ -19,10 +19,14 @@ import { baseName, joinPath, parentPath } from "./path";
 
 export type DirEntry = { name: string; kind: "file" | "dir" };
 
+/** Size and modification time of one file. The preview uses this to tell a replaced picture from the one already shown. */
+export type FileStamp = { mtimeMs: number; size: number };
+
 export interface Fs {
   readText(path: string): Promise<string>;
   /** Whole file as bytes (pictures). */
   readBytes(path: string): Promise<Uint8Array>;
+  stat(path: string): Promise<FileStamp>;
   writeText(path: string, text: string): Promise<void>;
   readDir(path: string): Promise<DirEntry[]>;
   rename(from: string, to: string): Promise<void>;
