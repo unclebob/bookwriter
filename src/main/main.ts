@@ -72,6 +72,30 @@ import {
 import { flushUntilClean } from "../live/flush";
 import type { SaveReport } from "../live/session";
 import { reflectHeader } from "../ui/headerPaint";
+import {
+  captureHeldView,
+  caretSectionId,
+  renderedPlaceId,
+  selectionRangeCount,
+  editorHoldsSection,
+  heldRendered,
+  heldSectionBody,
+  mappedMarkdownPlace,
+  nodeNamed,
+  paneFor,
+  rangeInRoot,
+  pickRenderedRoot,
+  restoreHeldView,
+  restoreScrolls,
+  samePlace,
+  selectionContains,
+  selectionInside,
+  storedNodeBody,
+  textPoint,
+  type HeldRendered,
+  type HeldView,
+  type ViewPanes,
+} from "../ui/holdView";
 import { answer, type LiveHost } from "../live/session";
 import { allowBook, bridgeReply, clearPlace, pandocDocx, readRefresh, setOpenBook, startupBookPath, tauriFs, writePlace } from "../ui/tauriFs";
 import { dropRedo, emptyTrail, historyStep, noteVisit, redoVisit, undoVisit, type Trail } from "../ui/trail";
@@ -257,7 +281,7 @@ const editorExtensions = [
     saveState.textContent = "Unsaved";
     drawPreview();
     paintWordCount();
-    syncRenderedView();
+    if (!holdingOutside) syncRenderedView();
   }),
 ];
 
@@ -2075,6 +2099,8 @@ async function snapshotFiles(current: Book): Promise<Map<string, HeldFile>> {
 }
 
 let bridgeListening = false;
+let holdingOutside = false;
+let heldOutside: { view: HeldView; body: string } | null = null;
 
 async function watchBridge(): Promise<void> {
   if (bridgeListening) return;
@@ -2085,8 +2111,156 @@ async function watchBridge(): Promise<void> {
 }
 
 async function answerBridge(id: number, body: string): Promise<void> {
+  beginOutsideHold(body);
   const result = book ? await safeBridgeAnswer(body) : closedBridge();
+  endOutsideHold();
   await bridgeReply(id, JSON.stringify(result)).catch(() => undefined);
+}
+
+function beginOutsideHold(body: string): void {
+  heldOutside = null;
+  holdingOutside = outsideEdit(body);
+  if (!holdingOutside) return;
+  const view = captureOpenView();
+  heldOutside = { view, body: heldBody(view.rendered) };
+}
+
+function outsideEdit(body: string): boolean {
+  try {
+    const parsed = JSON.parse(body) as { method?: string };
+    return parsed.method === "edit_node";
+  } catch {
+    return false;
+  }
+}
+
+function endOutsideHold(): void {
+  const held = heldOutside;
+  holdingOutside = false;
+  heldOutside = null;
+  if (!held) return;
+  restoreOpenView(held.view, held.body);
+}
+
+function viewPanes(): ViewPanes {
+  return {
+    markdown: editor.scrollDOM,
+    preview: previewEl,
+    reading: readingEl,
+    outline: outlineColumn,
+  };
+}
+
+function captureOpenView(): HeldView {
+  const selection = editor.state.selection.main;
+  return captureHeldView(viewPanes(), { anchor: selection.anchor, head: selection.head }, capturedRendered());
+}
+
+function capturedRendered(): HeldRendered | null {
+  const root = renderedRoot();
+  if (!root) return null;
+  const caret = readCaret(root);
+  return heldRendered(caret, caretId(caret));
+}
+
+function caretId(caret: SourceCaret | null): string | null {
+  return caretSectionId(sectionIdFromCaret(caret));
+}
+
+function sectionIdFromCaret(caret: SourceCaret | null): string | undefined {
+  if (!caret) return undefined;
+  return sectionDatasetId(sectionOf(caret.node));
+}
+
+function sectionDatasetId(section: HTMLElement | null): string | undefined {
+  if (!section) return undefined;
+  return section.dataset.id;
+}
+
+function renderedRoot(): HTMLElement | null {
+  return paneFor(
+    pickRenderedRoot(focusName(), !readingEl.hidden, !previewEl.hidden, readingHoldsSelection(), previewHoldsSelection()),
+    readingEl,
+    previewEl,
+  );
+}
+
+function focusName(): "preview" | "reading" | null {
+  if (renderedFocus === readingEl) return "reading";
+  return previewFocus();
+}
+
+function previewFocus(): "preview" | null {
+  if (renderedFocus === previewEl) return "preview";
+  return null;
+}
+
+function readingHoldsSelection(): boolean {
+  return selectionIn(readingEl);
+}
+
+function previewHoldsSelection(): boolean {
+  return selectionIn(previewEl);
+}
+
+function selectionIn(root: HTMLElement): boolean {
+  const selection = root.ownerDocument.getSelection();
+  return selectionInside(selectionRangeCount(selection), containedRange(root, selection));
+}
+
+function containedRange(root: HTMLElement, selection: globalThis.Selection | null): boolean {
+  return selectionContains(selectionRangeCount(selection), rangeInRoot(root, selection));
+}
+
+function restoreOpenView(held: HeldView, before: string): void {
+  const after = heldBody(held.rendered);
+  restoreMarkdownPlace(held, before, after);
+  restoreHeldView(held, before, after, viewPanes(), after);
+  requestAnimationFrame(() => restoreScrolls(held, viewPanes()));
+}
+
+function restoreMarkdownPlace(held: HeldView, before: string, after: string): void {
+  const mapped = mappedMarkdownPlace(before, after, held.markdown);
+  if (keepMarkdownPlace(mapped)) return;
+  editor.dispatch({ selection: { anchor: mapped!.anchor, head: mapped!.head } });
+}
+
+function keepMarkdownPlace(mapped: { anchor: number; head: number } | null): boolean {
+  if (!mapped) return true;
+  return samePlace(editor.state.selection.main, mapped);
+}
+
+/** The text the held caret is standing in: the live buffer when that section is loaded, otherwise the node. */
+function heldBody(rendered: HeldRendered | null): string {
+  const id = renderedId(rendered);
+  return heldSectionBody(id, editor.state.doc.toString(), editorHoldsSection(editing(), selectedNodeId(), renderedOwner, heldId(id)), storedBody(id));
+}
+
+function heldId(id: string | null): string {
+  if (!id) return "";
+  return id;
+}
+
+function renderedId(rendered: HeldRendered | null): string | null {
+  return renderedPlaceId(rendered);
+}
+
+function storedBody(id: string | null): string {
+  return storedNodeBody(foundBody(id));
+}
+
+function foundBody(id: string | null): string | null {
+  const found = lookupNode(id);
+  if (!found) return null;
+  return found.body;
+}
+
+function lookupNode(id: string | null): TreeNode | null {
+  return namedNode(bookNodes(), id);
+}
+
+function namedNode(nodes: TreeNode[], id: string | null): TreeNode | null {
+  return nodeNamed(nodes, id);
 }
 
 async function safeBridgeAnswer(body: string): Promise<unknown> {
@@ -2155,6 +2329,7 @@ function paintBridgeEdit(): void {
   drawReading();
   paintWordCount();
   publishPlace();
+  if (heldOutside) restoreOpenView(heldOutside.view, heldOutside.body);
 }
 
 function watchCompanion(): void {
@@ -4403,28 +4578,6 @@ function domRuns(root: HTMLElement): Array<{ src: number; text: string }> {
 
 function domRun(el: HTMLElement): { src: number; text: string } {
   return { src: Number(el.dataset.src), text: el.textContent ?? "" };
-}
-
-function textPoint(el: HTMLElement, local: number): { node: Text; offset: number } | null {
-  const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-  return stepText(walker, local, 0);
-}
-
-function stepText(walker: TreeWalker, local: number, seen: number): { node: Text; offset: number } | null {
-  const node = walker.nextNode();
-  if (!(node instanceof Text)) return null;
-  return pointOrNext(walker, node, local, seen);
-}
-
-function pointOrNext(
-  walker: TreeWalker,
-  node: Text,
-  local: number,
-  seen: number,
-): { node: Text; offset: number } | null {
-  const next = seen + node.length;
-  if (local <= next) return { node, offset: local - seen };
-  return stepText(walker, local, next);
 }
 
 function selectSpot(root: HTMLElement, spot: Spot): void {
