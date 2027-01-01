@@ -505,6 +505,57 @@ describe("live manuscript", () => {
     expect(view.state.doc.toString().startsWith("Z")).toBe(true);
   });
 
+  it("leaves the caret on the same words when the edit is after the caret", async () => {
+    const body = "alpha beta gamma";
+    const view = viewOf(body, 6, 10);
+    const section = node("/books/trial", body);
+    const { host } = hostFor({ nodes: [section], view });
+    ok(
+      await answer(host, {
+        method: "edit_node",
+        params: { node_id: "inward", expected_hash: hashOf(body), body: "alpha beta gamma!" },
+      }),
+    );
+    expect(view.state.doc.toString()).toBe("alpha beta gamma!");
+    expect(view.state.selection.main.anchor).toBe(6);
+    expect(view.state.selection.main.head).toBe(10);
+    expect(view.state.sliceDoc(6, 10)).toBe("beta");
+  });
+
+  it("clamps the caret when the edit removes the words it was holding", async () => {
+    const body = "alpha beta gamma";
+    const view = viewOf(body, 6, 10);
+    const section = node("/books/trial", body);
+    const { host } = hostFor({ nodes: [section], view });
+    ok(
+      await answer(host, {
+        method: "edit_node",
+        params: { node_id: "inward", expected_hash: hashOf(body), body: "alpha  gamma" },
+      }),
+    );
+    expect(view.state.doc.toString()).toBe("alpha  gamma");
+    expect(view.state.selection.main.anchor).toBe(6);
+    expect(view.state.selection.main.head).toBe(6);
+  });
+
+  it("leaves the open editor's caret when another chapter is edited", async () => {
+    const body = "alpha beta gamma";
+    const view = viewOf(body, 6, 10);
+    const open = node("/books/trial", body, "inward", "010");
+    const other = node("/books/trial", "Other chapter.", "other", "020");
+    const { host } = hostFor({ nodes: [open, other], view });
+    ok(
+      await answer(host, {
+        method: "edit_node",
+        params: { node_id: "other", expected_hash: hashOf("Other chapter.", { ...header, id: "other", title: "other" }), body: "Changed other." },
+      }),
+    );
+    expect(view.state.doc.toString()).toBe(body);
+    expect(view.state.selection.main.anchor).toBe(6);
+    expect(view.state.selection.main.head).toBe(10);
+    expect(other.body).toBe("Changed other.");
+  });
+
   it("applies a regular-expression edit and rejects a pattern that does not match", async () => {
     const body = "alpha beta gamma";
     const section = node("/books/trial", body);
